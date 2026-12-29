@@ -15,9 +15,9 @@ const FLOW_STEPS = [
     id: 2,
     stage: 'ORCHESTRATOR (:3001)',
     eventTag: 'event: ITERATION_START',
-    title: '2. ReAct Loop & 12.5s Rate-Limit Guard',
+    title: '2. ReAct Loop & 4.5s Rate-Limit Guard',
     simple: 'The Node.js manager starts Attempt #1 and paces cloud API requests to stay under free-tier limits.',
-    technical: 'agent.js initializes conversation memory, enforces the configurable 12,500ms (~4.8 RPM) request queue (maxRetries: 0), and emits ITERATION_START to the browser.',
+    technical: 'agent.js enforces strict .env validation (no silent defaults), paces requests via LLM_REQUEST_GAP_MS (configured as 4,500ms / ~13 RPM, dynamically computed from requestGapMs; maxRetries: 0), and emits ITERATION_START to the browser.',
     color: '#e2b453'
   },
   {
@@ -26,7 +26,7 @@ const FLOW_STEPS = [
     eventTag: 'event: THOUGHT + TOOL_CALL',
     title: '3. AI Reasons & Invokes a Tool',
     simple: 'The AI thinks through constraints and edge cases, inspects ./repo files if needed, and writes a complete C++20 program.',
-    technical: 'OpenAI-compatible models (e.g. gemini-2.5-flash, gemini-3.1-flash-lite-preview, or local Ollama at temp 0.1) invoke list_files, read_file, write_file, or execute_cpp_code.',
+    technical: 'OpenAI-compatible models via LLM_MODEL (configured as gemini-3.5-flash-lite) with automatic fallback to LLM_FALLBACK_MODEL (gemini-3.1-flash-lite) on 404, 503, 429 after retries, or model-unavailable 400 errors invoke list_files, read_file, write_file, or execute_cpp_code at temp 0.1.',
     color: '#c792ea'
   },
   {
@@ -65,8 +65,8 @@ const ARCHITECTURE_LAYERS = [
     name: 'The Brain (LLM Inference Engine)',
     simple: 'Think of this as the senior programmer’s mind. It reads your problem, plans an algorithm, and decides which tool to use next.',
     specs: [
-      'Models: gemini-2.5-flash, gemini-3.1-flash-lite-preview, gpt-4o, or local Ollama',
-      'Fail-fast LLM_API_KEY check (local Ollama opt-in restricted to localhost / 127.0.0.1)',
+      'Primary LLM_MODEL (gemini-3.5-flash-lite) with automatic fallback to LLM_FALLBACK_MODEL (gemini-3.1-flash-lite) on 404, 503, 429 after retries, or model-unavailable 400 errors',
+      'Fail-fast startup validation for LLM_API_KEY, LLM_MODEL, LLM_FALLBACK_MODEL, MAX_ITERATIONS, and LLM_REQUEST_GAP_MS (no silent defaults; local Ollama opt-in restricted to localhost / 127.0.0.1)',
       'Deterministic sampling (temperature: 0.1) for syntax accuracy',
       'Zero-code-change switching via OpenAI-compatible SDK baseURL'
     ]
@@ -78,8 +78,8 @@ const ARCHITECTURE_LAYERS = [
     simple: 'Think of this as the project manager. It coordinates the AI Brain, isolated per-run ./repo workspaces, the C++20 sandbox, PostgreSQL persistence, and your browser.',
     specs: [
       'Files: server.js + agent.js running on port 3001',
-      'Enforces configurable MAX_ITERATIONS (default 10, hard-capped at 10) with early exit on pass',
-      'Configurable 12.5s (~4.8 RPM) rate-limiter queue (LLM_REQUEST_GAP_MS) with HTTP 429 cooldown',
+      'Enforces strict .env MAX_ITERATIONS (configured as 10, hard-capped at 10) with early exit on pass',
+      'Shared LLM_REQUEST_GAP_MS rate limiter (configured as 4,500ms / ~13 RPM, dynamic RPM estimate) across primary and fallback models with HTTP 429 cooldown',
       'Persists users, user_sessions, agent_runs, and agent_events in Neon PostgreSQL'
     ]
   },
@@ -172,7 +172,7 @@ export default function About({ onNavigateWorkspace }) {
           <div className="about-badge-row">
             <span className="about-pill">⚡ Autonomous ReAct Agent</span>
             <span className="about-pill">🛡️ Hardened C++20 Sandbox</span>
-            <span className="about-pill">⏱️ 12.5s (~4.8 RPM) Rate Limiter</span>
+            <span className="about-pill">⏱️ 4.5s (~13 RPM) Rate Limiter</span>
             <span className="about-pill">🧪 Public + Hidden Test Suites</span>
             <span className="about-pill">📡 Live SSE + PostgreSQL History</span>
           </div>
@@ -271,7 +271,7 @@ export default function About({ onNavigateWorkspace }) {
                 className={`svg-flow-line purple-line ${activeStep === 3 ? 'line-pulse' : ''}`}
                 markerEnd="url(#arrowPurple)"
               />
-              <text x="584" y="47" className="svg-edge-label gold-text">2. 12.5s Rate Guard</text>
+              <text x="584" y="47" className="svg-edge-label gold-text">2. 4.5s Rate Guard</text>
               <text x="584" y="96" className="svg-edge-label purple-text">3. JSON Tool Call</text>
 
               {/* 3. LLM / Orchestrator -> Docker Sandbox (HTTP Execute) */}
@@ -558,15 +558,15 @@ int main() {
             <div>
               <h4 className="sub-col-heading">🛡️ 4 Production Engineering Guardrails</h4>
               <div className="mini-item">
-                <div className="mini-item-title">⏳ 12.5-Second (~4.8 RPM) Rate Limiter</div>
+                <div className="mini-item-title">⏳ 4.5-Second (~13 RPM) Rate Limiter</div>
                 <div className="mini-item-desc">
-                  Spaces LLM calls by <code>12,500ms</code> (configurable via <code>LLM_REQUEST_GAP_MS</code>) with <code>maxRetries: 0</code> and automatic HTTP 429 cooldown to stay under free-tier quotas.
+                  Strictly reads <code>LLM_REQUEST_GAP_MS</code> (configured as <code>4,500ms</code>, dynamic RPM estimate derived from <code>requestGapMs</code>) with <code>maxRetries: 0</code>, shared pacing across primary and fallback models, and automatic HTTP 429 cooldown.
                 </div>
               </div>
               <div className="mini-item">
                 <div className="mini-item-title">🛑 Hard Loop Cutoff (MAX_ITERATIONS ≤ 10)</div>
                 <div className="mini-item-desc">
-                  Defaults to <code>10</code> (configurable and hard-capped at 10) to prevent runaway token usage when a task cannot converge.
+                  Strictly read from <code>.env</code> / <code>process.env</code> (configured as <code>10</code>, no silent default, hard-capped at 10) with fail-fast startup validation to prevent runaway token usage.
                 </div>
               </div>
               <div className="mini-item">

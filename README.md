@@ -45,7 +45,7 @@ flowchart TD
 
 ```text
 AutoSWE-Sandbox/
-├── agent.js                   # ReAct loop, tool schemas, fail-fast LLM config, hidden test redaction
+├── agent.js                   # ReAct loop, tool schemas, strict env config & model fallback, hidden test redaction
 ├── server.js                  # Express API, SSE orchestrator, auth/history routes, createApp()
 ├── auth.js                    # Register/login/logout/Guest Demo auth + IP rate limiters
 ├── db.js                      # PostgreSQL (Neon) pool configuration
@@ -97,7 +97,8 @@ cp .env.example .env
 
 Key requirements:
 - `DATABASE_URL` and `SESSION_SECRET` are required.
-- `LLM_API_KEY` fails fast at startup if missing or blank for non-local providers.
+- `LLM_API_KEY`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `MAX_ITERATIONS`, and `LLM_REQUEST_GAP_MS` are strictly read from `.env` / `process.env` with fail-fast startup validation (no silent defaults; `LLM_API_KEY` is required for non-local providers).
+- Primary model `LLM_MODEL` (configured as `gemini-3.5-flash-lite`) automatically falls back to `LLM_FALLBACK_MODEL` (`gemini-3.1-flash-lite`) on `404`, `503`, `429` after retries, or model-unavailable `400` errors while sharing the same `LLM_REQUEST_GAP_MS` rate limiter.
 - For local Ollama, set `LLM_BASE_URL=http://localhost:11434/v1` (or `http://127.0.0.1:11434/v1`) and `LLM_API_KEY=ollama`.
 - Never commit `.env` or expose API keys in frontend code.
 
@@ -175,8 +176,8 @@ Legacy `{ source_code, stdin, expected_output }` payloads remain supported and n
 
 ## Configuration
 
-| Variable | Purpose | Default |
-| -------- | ------- | ------- |
+| Variable | Purpose | Default / Required |
+| -------- | ------- | ------------------ |
 | `PORT` | Orchestrator HTTP port | `3001` |
 | `NODE_ENV` | Enables `secure` cookies & stricter CORS in `production` | `development` |
 | `CLIENT_ORIGIN` | Comma-separated allowed CORS origins | `http://localhost:5173` (dev) |
@@ -184,9 +185,10 @@ Legacy `{ source_code, stdin, expected_output }` payloads remain supported and n
 | `SESSION_SECRET` | Secret for Express session signing | Required |
 | `LLM_BASE_URL` | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
 | `LLM_API_KEY` | Provider API key (fail-fast if missing on non-local URLs) | Required (`ollama` for local Ollama) |
-| `LLM_MODEL` | Model identifier (e.g. `gemini-2.5-flash`, `gemini-3.1-flash-lite-preview`) | `gpt-4o` |
-| `MAX_ITERATIONS` | Max ReAct iterations (hard-capped at `10`) | `10` |
-| `LLM_REQUEST_GAP_MS` | Minimum interval between LLM calls (ms) | `12500` |
+| `LLM_MODEL` | Primary model identifier (no silent default; fail-fast if missing/blank) | Required (`.env`: `gemini-3.5-flash-lite`) |
+| `LLM_FALLBACK_MODEL` | Automatic fallback model used on `404`, `503`, `429` after retries, or model-unavailable `400` errors | Required (`.env`: `gemini-3.1-flash-lite`) |
+| `MAX_ITERATIONS` | Max ReAct iterations (positive integer, no silent default, hard-capped at `10`) | Required (`.env`: `10`) |
+| `LLM_REQUEST_GAP_MS` | Non-negative interval (ms) shared across primary and fallback calls (RPM estimated dynamically from `requestGapMs`; `~13 RPM` at `4500ms`) | Required (`.env`: `4500`) |
 | `SANDBOX_PORT` | Execution sandbox HTTP port | `8080` |
 | `SANDBOX_API_URL` | Execution sandbox endpoint URL | `http://localhost:8080/api/v1/execute` |
 | `SANDBOX_COMPILE_TIMEOUT_MS` | `g++` compile timeout (ms) | `5000` |
@@ -206,7 +208,7 @@ Run the harness:
 node scripts/run-eval.js --mock
 
 # Live run against your configured LLM_MODEL and C++20 sandbox
-node scripts/run-eval.js --model gemini-2.5-flash
+node scripts/run-eval.js --model gemini-3.5-flash-lite
 
 # Partial run (first 5 problems)
 node scripts/run-eval.js --limit 5
