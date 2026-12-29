@@ -9,44 +9,70 @@ app.use(express.json({ limit: '2mb' }));
 
 async function runCloudCpp(source_code, stdin, expected_output) {
   const startTime = Date.now();
-  const res = await fetch('https://wandbox.org/api/compile.json', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      compiler: 'gcc-head',
-      code: source_code,
-      stdin: stdin,
-      'compiler-option-raw': '-std=c++20\n-O2'
-    })
-  });
+  try {
+    const res = await fetch('https://wandbox.org/api/compile.json', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        compiler: 'gcc-head',
+        code: source_code,
+        stdin: stdin,
+        'compiler-option-raw': '-std=c++20\n-O2'
+      }),
+      signal: AbortSignal.timeout(8000)
+    });
 
-  const data = await res.json();
-  const execution_time_ms = Date.now() - startTime;
+    if (!res.ok) {
+      return {
+        passed: false,
+        status: 'SANDBOX_INFRASTRUCTURE_ERROR',
+        exit_code: -1,
+        stdout: '',
+        stderr: `Cloud compiler returned HTTP ${res.status}.`,
+        execution_time_ms: Date.now() - startTime
+      };
+    }
 
-  if (data.compiler_error) {
+    const data = await res.json();
+    const execution_time_ms = Date.now() - startTime;
+
+    if (data.compiler_error) {
+      return {
+        passed: false,
+        status: 'COMPILATION_ERROR',
+        exit_code: 1,
+        stdout: '',
+        stderr: data.compiler_error,
+        execution_time_ms: 0
+      };
+    }
+
+    const exit_code = Number(data.status ?? 0);
+    const stdout = data.program_output || '';
+    const stderr = data.program_error || '';
+    const passed = exit_code === 0 && stdout.trim() === expected_output.trim();
+
+    return {
+      passed,
+      status: passed ? 'ACCEPTED' : exit_code !== 0 ? 'RUNTIME_ERROR' : 'WRONG_ANSWER',
+      exit_code,
+      stdout,
+      stderr,
+      execution_time_ms
+    };
+  } catch (err) {
+    const timedOut = err.name === 'TimeoutError' || err.name === 'AbortError';
     return {
       passed: false,
-      status: 'COMPILATION_ERROR',
-      exit_code: 1,
+      status: 'SANDBOX_INFRASTRUCTURE_ERROR',
+      exit_code: -1,
       stdout: '',
-      stderr: data.compiler_error,
-      execution_time_ms: 0
+      stderr: timedOut
+        ? 'Cloud C++ compiler timed out after 8000ms.'
+        : `Cloud C++ compiler request failed: ${err.message}`,
+      execution_time_ms: Date.now() - startTime
     };
   }
-
-  const exit_code = Number(data.status ?? 0);
-  const stdout = data.program_output || '';
-  const stderr = data.program_error || '';
-  const passed = exit_code === 0 && stdout.trim() === expected_output.trim();
-
-  return {
-    passed,
-    status: passed ? 'ACCEPTED' : exit_code !== 0 ? 'RUNTIME_ERROR' : 'WRONG_ANSWER',
-    exit_code,
-    stdout,
-    stderr,
-    execution_time_ms
-  };
 }
 
 app.post('/api/v1/execute', async (req, res) => {

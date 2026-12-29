@@ -25,6 +25,22 @@
   color: #f5c451;
   font-size: 26px;
   font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.history-guest-badge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #f8db89;
+  background: rgba(226, 180, 83, 0.14);
+  border: 1px dashed rgba(226, 180, 83, 0.55);
+  border-radius: 999px;
+  padding: 3px 10px;
 }
 
 .history-header p {

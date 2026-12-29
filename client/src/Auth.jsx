@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import './Auth.css';
 
 export default function Auth({ onAuthSuccess, onNavigateAbout }) {
@@ -9,7 +9,9 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const isBusy = loading || guestLoading;
 
   // Generate the 3D golden wireframe wave mesh for the bottom-left corner
   const wireframeMesh = useMemo(() => {
@@ -52,6 +54,7 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isBusy) return;
     setErrorMsg('');
 
     if (!identifier.trim() || !password.trim()) {
@@ -161,9 +164,36 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
   //   if (onAuthSuccess) onAuthSuccess(guestUser);
   // };
 
-  const handleGuestDemo = () => {
-  setErrorMsg('Guest access is currently unavailable. Please sign in or create an account.');
-};
+  const handleGuestDemo = async () => {
+    if (isBusy) return;
+    setErrorMsg('');
+    setGuestLoading(true);
+
+    try {
+      const res = await fetch('/api/auth/guest', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        if (onAuthSuccess) {
+          onAuthSuccess(data.user);
+        }
+        return;
+      }
+
+      const errData = await res.json().catch(() => ({}));
+      setErrorMsg(
+        errData.error || 'Unable to start guest demo session. Please try again.'
+      );
+    } catch {
+      setErrorMsg('Unable to connect to the server. Please try again.');
+    } finally {
+      setGuestLoading(false);
+    }
+  };
 
   return (
     <div className="auth-page-shell">
@@ -430,6 +460,7 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
               <button
                 type="button"
                 className={`auth-seg-btn ${mode === 'signin' ? 'active' : ''}`}
+                disabled={isBusy}
                 onClick={() => {
                   setMode('signin');
                   setErrorMsg('');
@@ -440,6 +471,7 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
               <button
                 type="button"
                 className={`auth-seg-btn ${mode === 'register' ? 'active' : ''}`}
+                disabled={isBusy}
                 onClick={() => {
                   setMode('register');
                   setErrorMsg('');
@@ -518,7 +550,7 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
                 </div>
               </div>
 
-              <button type="submit" className="auth-submit-btn" disabled={loading}>
+              <button type="submit" className="auth-submit-btn" disabled={isBusy}>
                 {loading
                   ? 'Authenticating...'
                   : mode === 'signin'
@@ -535,8 +567,16 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
             </div>
 
             {/* Dashed 1-Click Guest Demo Button */}
-            <button type="button" className="auth-guest-btn" onClick={handleGuestDemo}>
-              <span className="bolt-icon">⚡</span> Continue as Guest (1-Click Demo) ▶
+            <button
+              type="button"
+              className="auth-guest-btn"
+              onClick={handleGuestDemo}
+              disabled={isBusy}
+            >
+              <span className="bolt-icon">⚡</span>{' '}
+              {guestLoading
+                ? 'Starting Guest Demo...'
+                : 'Continue as Guest (1-Click Demo) ▶'}
             </button>
 
             {/* Remember Session & Forgot Password Row */}
@@ -556,7 +596,9 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
                 className="auth-forgot-link"
                 onClick={(e) => {
                   e.preventDefault();
-                  handleGuestDemo();
+                  setErrorMsg(
+                    'Password reset is unavailable in this demo. Please create a new account or continue as Guest.'
+                  );
                 }}
               >
                 Forgot Password?

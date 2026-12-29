@@ -103,7 +103,7 @@ function normalizeRunEvents(rawEvents = []) {
     });
 }
 
-export default function History() {
+export default function History({ currentUser = null }) {
     const [runs, setRuns] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -135,19 +135,25 @@ export default function History() {
         return [1, '...', current - 1, current, current + 1, '...', total];
     };
 
-    useEffect(() => {
+    const handleSelectRun = (run) => {
+        setSelectedRun(run);
         setEventPage(1);
         setIterFilter('ALL');
         setCategoryFilter('ALL');
         setExpandedRawIds({});
         setExpandedCodeIds({});
         setDiffModeIds({});
-
-        if (!selectedRun) {
+        if (!run) {
             setRunEvents([]);
+        }
+    };
+
+    useEffect(() => {
+        if (!selectedRun) {
             return;
         }
 
+        let cancelled = false;
         const fetchRunEvents = async () => {
             try {
                 setEventsLoading(true);
@@ -161,16 +167,25 @@ export default function History() {
                 }
 
                 const data = await response.json();
-                setRunEvents(data.events || []);
+                if (!cancelled) {
+                    setRunEvents(data.events || []);
+                }
             } catch (err) {
                 console.error('Failed to fetch run events:', err);
-                setRunEvents([]);
+                if (!cancelled) {
+                    setRunEvents([]);
+                }
             } finally {
-                setEventsLoading(false);
+                if (!cancelled) {
+                    setEventsLoading(false);
+                }
             }
         };
 
         fetchRunEvents();
+        return () => {
+            cancelled = true;
+        };
     }, [selectedRun]);
 
     useEffect(() => {
@@ -682,11 +697,20 @@ export default function History() {
         <div className={`history-page ${selectedRun ? 'split-view' : ''}`}>
             <div className="history-header">
                 <div>
-                    <h1>Run History</h1>
-                    <p>Review your previous AutoSWE agent executions and full diagnostic traces.</p>
+                    <h1>
+                        Run History
+                        {currentUser?.isGuest && (
+                            <span className="history-guest-badge">Guest Demo</span>
+                        )}
+                    </h1>
+                    <p>
+                        {currentUser?.isGuest
+                            ? 'Guest Demo session — runs shown here are isolated to this session.'
+                            : 'Review your previous AutoSWE agent executions and full diagnostic traces.'}
+                    </p>
                 </div>
 
-                <span>{runs.length} runs</span>
+                <span>{runs.length} {runs.length === 1 ? 'run' : 'runs'}</span>
             </div>
 
             {runs.length === 0 ? (
@@ -704,13 +728,13 @@ export default function History() {
                                     selectedRun?.id === run.id ? 'selected' : ''
                                 }`}
                                 key={run.id}
-                                onClick={() => setSelectedRun(run)}
+                                onClick={() => handleSelectRun(run)}
                                 role="button"
                                 tabIndex={0}
                                 onKeyDown={(e) => {
                                     if (e.key === 'Enter' || e.key === ' ') {
                                         e.preventDefault();
-                                        setSelectedRun(run);
+                                        handleSelectRun(run);
                                     }
                                 }}
                             >
@@ -813,7 +837,7 @@ export default function History() {
                                 <button
                                     type="button"
                                     className="close-trace-btn"
-                                    onClick={() => setSelectedRun(null)}
+                                    onClick={() => handleSelectRun(null)}
                                 >
                                     Close ✕
                                 </button>

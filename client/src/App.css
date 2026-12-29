@@ -149,7 +149,8 @@ body {
 }
 
 .gold-run-btn.wide {
-  min-width: 155px;
+  flex: 1;
+  min-width: 120px;
   justify-content: center;
 }
 
@@ -163,10 +164,20 @@ body {
 .main-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: 235px 1.3fr 1fr; /* <-- 50/50 equal width for Middle & Right columns */
+  grid-template-columns: 235px minmax(0, 1fr);
   gap: 14px;
   padding: 14px 18px 18px;
   min-height: 0;
+}
+
+.workspace-split-area {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* ================= LEFT SIDEBAR CARD ================= */
@@ -369,11 +380,17 @@ body {
 }
 
 /* ================= SHARED GOLD CARDS ================= */
-.middle-col,
-.right-col {
+.middle-col {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 0;
+}
+
+.right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   min-height: 0;
 }
 
@@ -396,6 +413,7 @@ body {
   font-weight: 600;
   color: var(--text-bright);
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 /* ================= PROBLEM SPECIFICATION ================= */
@@ -459,6 +477,7 @@ body {
 .spec-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 6px;
 }
@@ -596,16 +615,21 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px 0 0;
-  height: 40px;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 10px 0 0;
+  min-height: 40px;
+  height: auto;
   border-bottom: 1px solid var(--border-subtle);
   background: rgba(0, 0, 0, 0.2);
+  flex-shrink: 0;
 }
 
 .editor-tabs-left {
   display: flex;
   align-items: center;
-  height: 100%;
+  min-height: 40px;
+  min-width: 0;
 }
 
 .editor-tab {
@@ -732,6 +756,7 @@ body {
   justify-content: space-between;
   padding: 12px 18px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .verdict-left {
@@ -817,6 +842,7 @@ body {
   padding: 0 14px;
   height: 34px;
   border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .subtabs-left {
@@ -1213,6 +1239,25 @@ html, body, #root {
   white-space: nowrap;
 }
 
+.user-profile-pill.is-guest {
+  border-style: dashed;
+  border-color: rgba(226, 180, 83, 0.6);
+  background: linear-gradient(180deg, rgba(38, 30, 14, 0.95) 0%, rgba(16, 13, 8, 0.95) 100%);
+}
+
+.user-guest-tag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #f8db89;
+  background: rgba(226, 180, 83, 0.16);
+  border: 1px solid rgba(226, 180, 83, 0.45);
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
 
 /* ================= SHOW / HIDE PASSWORD TOGGLE ================= */
 .auth-password-wrap {
@@ -1245,4 +1290,290 @@ html, body, #root {
 .auth-eye-btn:hover {
   color: #f8db89;
   background: rgba(248, 219, 137, 0.08);
+}
+
+/* ================= DRAGGABLE HORIZONTAL PANE RESIZER ================= */
+.pane-resizer {
+  height: 10px;
+  min-height: 10px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+  outline: none;
+  position: relative;
+  z-index: 5;
+}
+
+.pane-resizer-line {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(212, 165, 74, 0.24) 18%,
+    rgba(226, 180, 83, 0.42) 50%,
+    rgba(212, 165, 74, 0.24) 82%,
+    transparent 100%
+  );
+  transition: background 0.15s ease, box-shadow 0.15s ease, height 0.15s ease;
+}
+
+.pane-resizer::after {
+  content: '';
+  position: absolute;
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(212, 165, 74, 0.35);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease, width 0.15s ease;
+}
+
+.pane-resizer:hover .pane-resizer-line,
+.pane-resizer:focus-visible .pane-resizer-line {
+  height: 2.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(226, 180, 83, 0.65) 12%,
+    var(--gold-main) 50%,
+    rgba(226, 180, 83, 0.65) 88%,
+    transparent 100%
+  );
+  box-shadow: 0 0 8px rgba(226, 180, 83, 0.45);
+}
+
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after {
+  width: 60px;
+  background: var(--gold-main);
+  box-shadow: 0 0 8px rgba(226, 180, 83, 0.55);
+}
+
+.pane-resizer.is-dragging .pane-resizer-line {
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    rgba(226, 180, 83, 0.25) 0%,
+    var(--gold-light) 50%,
+    rgba(226, 180, 83, 0.25) 100%
+  );
+  box-shadow: 0 0 12px rgba(249, 220, 140, 0.72), 0 0 4px rgba(226, 180, 83, 0.85);
+}
+
+.pane-resizer.is-dragging::after {
+  width: 76px;
+  background: var(--gold-light);
+  box-shadow: 0 0 14px rgba(249, 220, 140, 0.85);
+}
+
+/* ================= DRAGGABLE VERTICAL COLUMN RESIZER ================= */
+.col-resizer {
+  width: 10px;
+  min-width: 10px;
+  height: 100%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+  position: relative;
+  z-index: 5;
+}
+
+.col-resizer-line {
+  width: 2px;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(212, 165, 74, 0.24) 18%,
+    rgba(226, 180, 83, 0.42) 50%,
+    rgba(212, 165, 74, 0.24) 82%,
+    transparent 100%
+  );
+  transition: background 0.15s ease, box-shadow 0.15s ease, width 0.15s ease;
+}
+
+.col-resizer::after {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgba(212, 165, 74, 0.35);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease, height 0.15s ease;
+}
+
+.col-resizer:hover .col-resizer-line,
+.col-resizer:focus-visible .col-resizer-line {
+  width: 2.5px;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(226, 180, 83, 0.65) 12%,
+    var(--gold-main) 50%,
+    rgba(226, 180, 83, 0.65) 88%,
+    transparent 100%
+  );
+  box-shadow: 0 0 8px rgba(226, 180, 83, 0.45);
+}
+
+.col-resizer:hover::after,
+.col-resizer:focus-visible::after {
+  height: 60px;
+  background: var(--gold-main);
+  box-shadow: 0 0 8px rgba(226, 180, 83, 0.55);
+}
+
+.col-resizer.is-dragging .col-resizer-line {
+  width: 3px;
+  background: linear-gradient(
+    180deg,
+    rgba(226, 180, 83, 0.25) 0%,
+    var(--gold-light) 50%,
+    rgba(226, 180, 83, 0.25) 100%
+  );
+  box-shadow: 0 0 12px rgba(249, 220, 140, 0.72), 0 0 4px rgba(226, 180, 83, 0.85);
+}
+
+.col-resizer.is-dragging::after {
+  height: 76px;
+  background: var(--gold-light);
+  box-shadow: 0 0 14px rgba(249, 220, 140, 0.85);
+}
+
+/* ================= RESPONSIVE NARROW VIEWPORT ================= */
+@media (max-width: 1024px) {
+  .topbar {
+    height: auto;
+    min-height: 54px;
+    padding: 6px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .topbar-left {
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .brand {
+    gap: 8px;
+  }
+
+  .brand-text {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  .topnav {
+    gap: 12px;
+  }
+
+  .topnav-link {
+    font-size: 13px;
+    padding: 10px 2px;
+  }
+
+  .topbar-right {
+    gap: 8px;
+    min-width: 0;
+    margin-left: auto;
+  }
+
+  .user-profile-pill {
+    gap: 6px;
+    padding: 4px 8px 4px 4px;
+    min-width: 0;
+  }
+
+  .user-avatar-circle {
+    width: 22px;
+    height: 22px;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .user-display-name {
+    font-size: 12px;
+    max-width: 96px;
+  }
+
+  .user-guest-tag {
+    font-size: 9px;
+    padding: 1px 5px;
+  }
+
+  .gear-btn {
+    padding: 4px;
+  }
+
+  .topbar-right .gold-run-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .main-grid {
+    grid-template-columns: 185px minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .editor-tabs-right {
+    padding: 4px 0 4px 8px;
+  }
+
+  .mid-tab {
+    font-size: 12.5px;
+    padding: 0 6px;
+    gap: 5px;
+  }
+
+  .spec-actions .dark-clear-btn {
+    padding: 8px 12px;
+  }
+}
+
+@media (max-width: 700px) {
+  .main-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+
+  .workspace-split-area {
+    flex-direction: column;
+    gap: 12px;
+    flex: none;
+    overflow: visible;
+  }
+
+  .col-resizer {
+    display: none;
+  }
+
+  .workspace-split-area .middle-col,
+  .workspace-split-area .right-col {
+    flex: none !important;
+    width: 100%;
+    min-height: 360px;
+  }
+}
+
+@media (max-height: 440px) {
+  .right-col {
+    overflow-y: auto;
+  }
+
+  .right-col .editor-card,
+  .right-col .results-card {
+    min-height: 120px;
+  }
 }

@@ -12,8 +12,13 @@ import {
 import { pool } from './db.js';
 import './sandbox/sandbox-server.js';
 
-import authRouter from './auth.js';
+import authRouter, { destroyStaleSession, startGuestCleanupJob } from './auth.js';
 dotenv.config();
+
+if (!process.env.SESSION_SECRET || !process.env.SESSION_SECRET.trim()) {
+  console.error('❌ [Startup Error]: SESSION_SECRET environment variable is required.');
+  process.exit(1);
+}
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -28,10 +33,17 @@ const sessionStore = new PgSession({
 
 app.set('trust proxy', 1);
 
-const allowedOrigins = [
-  'http://localhost:5173',
-  'https://autoswe-sandbox-client-5fy9sbfm8-diamond-head.vercel.app'
-];
+const configuredOrigins = (process.env.CLIENT_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const allowedOrigins = Array.from(
+  new Set([
+    ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:5173']),
+    ...configuredOrigins,
+  ])
+);
 
 app.use(cors({
   origin: allowedOrigins,
@@ -177,20 +189,46 @@ function sendSSE(res, eventType, payload) {
 }
 
 /**
- * 3. Primary SSE Streaming Endpoint (POST /api/agent/stream)
- * Accepts { "prompt": "..." } in the JSON body and streams real-time ReAct telemetry.
+ * 3. Shared SSE Streaming Handler (POST & GET /api/agent/stream)
+ * Streams real-time ReAct telemetry and persists events in strict emission order.
  */
-app.post('/api/agent/stream', async (req, res) => {
+async function handleAgentStream(req, res) {
   if (!req.session?.userId) {
     return res.status(401).json({
       error: 'You must be logged in to start an agent run.',
     });
   }
-  const { prompt } = req.body;
+
+  try {
+    const userResult = await pool.query(
+      'SELECT id FROM users WHERE id = $1',
+      [req.session.userId]
+    );
+
+    if (userResult.rowCount === 0) {
+      return destroyStaleSession(
+        req,
+        res,
+        'Your session expired. Please sign in again.'
+      );
+    }
+  } catch (error) {
+    console.error('[Database] Failed to verify session user:', error.message);
+    return res.status(500).json({
+      error: 'Unable to verify your session right now.',
+    });
+  }
+
+  const prompt = req.method === 'GET' ? req.query.prompt : req.body?.prompt;
 
   if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
     return res.status(400).json({ error: 'A valid C++ problem "prompt" string is required.' });
   }
+
+  const maxIterationsCap = Math.min(
+    Math.max(Number.parseInt(process.env.MAX_ITERATIONS || '10', 10) || 10, 1),
+    10
+  );
 
   // Configure strict SSE HTTP Headers
   res.setHeader('Content-Type', 'text/event-stream');
@@ -199,131 +237,73 @@ app.post('/api/agent/stream', async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no'); // Prevents proxy buffering
   res.flushHeaders();
 
-  // Track if the client closes the browser tab mid-execution
+  // Track disconnect and cancel active LLM/sandbox operations
   let isClientConnected = true;
+  const abortController = new AbortController();
 
-  // Send a heartbeat comment every 15s so local LLM inference (Ollama) doesn't time out the socket
+  // Send a heartbeat comment every 15s so inference doesn't time out the socket
   const heartbeatTimer = setInterval(() => {
     if (isClientConnected && !res.writableEnded) {
       res.write(`: heartbeat ${Date.now()}\n\n`);
     }
   }, 15000);
 
-  // req.on('close', () => {
-  //   isClientConnected = false;
-  //   clearInterval(heartbeatTimer);
-  //   console.log('🔌 [SSE Client Disconnected]');
-  // });
-
   res.on('close', () => {
-    if (!res.writableEnded) {
-      console.log('🔌 [SSE Client Disconnected]');
-    }
     clearInterval(heartbeatTimer);
+    if (!res.writableEnded) {
+      isClientConnected = false;
+      abortController.abort();
+      console.log('🔌 [SSE Client Disconnected] Aborting active run.');
+    }
   });
+
+  const readyEvent = {
+    schemaVersion: 2,
+    type: 'SYSTEM_READY',
+    iteration: 0,
+    message: 'Connected to Autonomous SWE Orchestrator. Initializing ReAct loop...',
+    model: process.env.LLM_MODEL || 'gpt-4o',
+    maxIterations: maxIterationsCap,
+  };
 
   // Initial Handshake Event
-  sendSSE(res, 'SYSTEM_READY', {
-    type: 'SYSTEM_READY',
-    message: 'Connected to Autonomous SWE Orchestrator. Initializing ReAct loop...',
-    model: process.env.LLM_MODEL
-  });
-
-  // let run = null;
-  // try {
-  //   console.log('[AUTH DEBUG] Session ID:', req.sessionID);
-  //   console.log('[AUTH DEBUG] User ID:', req.session?.userId);
-  //   run = await createRun(prompt, req.session?.userId || null);
-
-  //   // Execute the agent and stream its events.
-  //   const finalSummary = await runAgentLoop(prompt, (agentEvent) => {
-  //     if (!isClientConnected) return;
-
-  //     // Keep the existing SSE event names unchanged.
-  //     sendSSE(res, agentEvent.type, agentEvent);
-
-  //     // Persist the event without blocking the SSE stream.
-  //     saveRunEvent(run.id, agentEvent).catch((error) => {
-  //       console.error('[Database] Failed to save agent event:', error.message);
-  //     });
-  //   });
-
-  //   // Save the final run status.
-  //   await finishRun(run.id, {
-  //     status: finalSummary.success ? 'passed' : 'failed',
-  //     iterations: finalSummary.iterationsUsed,
-  //     finalAnswer: finalSummary.finalAnswer,
-  //   });
-
-  //   // Send the existing completion event.
-  //   if (isClientConnected) {
-  //     sendSSE(res, 'STREAM_COMPLETE', {
-  //       type: 'STREAM_COMPLETE',
-  //       success: finalSummary.success,
-  //       iterationsUsed: finalSummary.iterationsUsed,
-  //       finalAnswer: finalSummary.finalAnswer,
-  //     });
-  //   }
-  // } catch (error) {
-  //   console.error('💥 [Orchestrator Stream Error]:', error.message);
-
-  //   // Mark the run as errored if a database record was created.
-  //   if (run) {
-  //     try {
-  //       await finishRun(run.id, {
-  //         status: 'error',
-  //         iterations: 0,
-  //         finalAnswer: error.message,
-  //       });
-  //     } catch (dbError) {
-  //       console.error('[Database] Failed to update run:', dbError.message);
-  //     }
-  //   }
-
-  //   if (isClientConnected) {
-  //     sendSSE(res, 'ERROR', {
-  //       type: 'ERROR',
-  //       message: error.message || 'Unexpected error during agent execution.',
-  //     });
-  //   }
-  // }
-
+  sendSSE(res, 'SYSTEM_READY', readyEvent);
 
   let run = null;
   let lastIteration = 0;
-  try {
-    run = await createRun(prompt, req.session?.userId || null);
-
-    // Persist SYSTEM_READY to agent_events
-    await saveRunEvent(run.id, {
-      schemaVersion: 2,
-      type: 'SYSTEM_READY',
-      iteration: 0,
-      message: 'Connected to Autonomous SWE Orchestrator. Initializing ReAct loop...',
-      model: process.env.LLM_MODEL || 'gpt-4o',
-      maxIterations: parseInt(process.env.MAX_ITERATIONS || '5', 10),
-    });
-
-    // Execute the agent and stream + persist its events
-    const finalSummary = await runAgentLoop(prompt, (agentEvent) => {
-      if (agentEvent.iteration) lastIteration = agentEvent.iteration;
-
-      if (isClientConnected) {
-        sendSSE(res, agentEvent.type, agentEvent);
-      }
-
-      // Always persist event even if browser tab disconnected
-      saveRunEvent(run.id, agentEvent).catch((error) => {
+  let eventWriteQueue = Promise.resolve();
+  const enqueueEventSave = (runId, event) => {
+    eventWriteQueue = eventWriteQueue
+      .then(() => saveRunEvent(runId, event))
+      .catch((error) => {
         console.error('[Database] Failed to save agent event:', error.message);
       });
-    });
+    return eventWriteQueue;
+  };
 
-    // Save the final run status
-    await finishRun(run.id, {
-      status: finalSummary.success ? 'passed' : 'failed',
-      iterations: finalSummary.iterationsUsed,
-      finalAnswer: finalSummary.finalAnswer,
-    });
+  try {
+    run = await createRun(prompt, req.session.userId);
+
+    // Persist SYSTEM_READY first in queue
+    enqueueEventSave(run.id, readyEvent);
+
+    // Execute the agent and stream + persist its events in strict order
+    const finalSummary = await runAgentLoop(
+      prompt,
+      (agentEvent) => {
+        if (agentEvent.iteration) lastIteration = agentEvent.iteration;
+
+        if (isClientConnected) {
+          sendSSE(res, agentEvent.type, agentEvent);
+        }
+
+        enqueueEventSave(run.id, agentEvent);
+      },
+      { signal: abortController.signal }
+    );
+
+    // Wait for all queued agent events before persisting terminal event & status
+    await eventWriteQueue;
 
     const completeEvent = {
       schemaVersion: 2,
@@ -335,60 +315,67 @@ app.post('/api/agent/stream', async (req, res) => {
       finalAnswer: finalSummary.finalAnswer,
     };
 
-    await saveRunEvent(run.id, completeEvent);
+    await enqueueEventSave(run.id, completeEvent);
+
+    await finishRun(run.id, {
+      status: finalSummary.success ? 'passed' : 'failed',
+      iterations: finalSummary.iterationsUsed,
+      finalAnswer: finalSummary.finalAnswer,
+    });
 
     if (isClientConnected) {
       sendSSE(res, 'STREAM_COMPLETE', completeEvent);
     }
   } catch (error) {
-    console.error('💥 [Orchestrator Stream Error]:', error.message);
+    const wasAborted = error.name === 'AbortError' || abortController.signal.aborted;
+    const message = wasAborted
+      ? 'Agent run aborted because the client disconnected.'
+      : error.message || 'Unexpected error during agent execution.';
+
+    if (!wasAborted) {
+      console.error('💥 [Orchestrator Stream Error]:', message);
+    }
 
     const errorEvent = {
       schemaVersion: 2,
       type: 'ERROR',
       iteration: lastIteration,
-      message: error.message || 'Unexpected error during agent execution.',
+      code: error.code || (wasAborted ? 'CLIENT_ABORTED' : 'AGENT_ERROR'),
+      message,
     };
 
     if (run) {
       try {
-        await saveRunEvent(run.id, errorEvent);
+        await eventWriteQueue;
+        await enqueueEventSave(run.id, errorEvent);
         await finishRun(run.id, {
           status: 'error',
           iterations: lastIteration,
-          finalAnswer: error.message,
+          finalAnswer: message,
         });
       } catch (dbError) {
         console.error('[Database] Failed to update run:', dbError.message);
       }
     }
 
-    if (isClientConnected) {
+    if (isClientConnected && !wasAborted) {
       sendSSE(res, 'ERROR', errorEvent);
     }
-  }
-
-  finally {
+  } finally {
     clearInterval(heartbeatTimer);
     if (!res.writableEnded) {
       res.end();
     }
   }
-});
+}
+
+app.post('/api/agent/stream', handleAgentStream);
 
 /**
  * 4. Optional GET SSE Endpoint (GET /api/agent/stream?prompt=...)
  * Useful for testing with native browser `new EventSource('/api/agent/stream?prompt=...')`
  */
-app.get('/api/agent/stream', async (req, res) => {
-  const prompt = req.query.prompt;
-  if (!prompt) {
-    return res.status(400).json({ error: 'Query parameter ?prompt=... is required.' });
-  }
-  req.body = { prompt };
-  // Forward to the POST handler logic
-  return app._router.handle(Object.assign(req, { method: 'POST' }), res, () => { });
-});
+app.get('/api/agent/stream', handleAgentStream);
 
 /**
  * 5. Built-in Mock Sandbox Endpoint (POST /api/v1/mock-execute)
@@ -455,6 +442,7 @@ app.get('/api/health', (req, res) => {
 
 // Start Express Server
 app.listen(PORT, () => {
+  startGuestCleanupJob();
   console.log(`\n=============================================================`);
   console.log(`⚡ AutoSWE Express SSE Server listening on http://localhost:${PORT}`);
   console.log(`   ├─ Health Check : GET  http://localhost:${PORT}/api/health`);

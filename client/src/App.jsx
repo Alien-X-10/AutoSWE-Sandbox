@@ -7,67 +7,89 @@ import Auth from './Auth';
 
 
 
-const INITIAL_CODE = `#include <bits/stdc++.h>
-using namespace std;
+const RIGHT_SPLIT_STORAGE_KEY = 'autoswe_right_split_pct';
+const DEFAULT_RIGHT_SPLIT_PCT = 50;
+const MIN_RIGHT_PANE_PX = 120;
+const RESIZER_HEIGHT_PX = 10;
 
-int main() {
-  ios::sync_with_stdio(false);
-  cin.tie(nullptr);  
-  int n;
-  if (!(cin >> n)) return 0;
-  long long maxSum = LLONG_MIN;
-  long long currentSum = 0;
-    for (int i = 0; i < n; i++) {
-        long long x;
-        cin >> x;
-        currentSum = max(x, currentSum + x);
-        maxSum = max(maxSum, currentSum);
+const COL_SPLIT_STORAGE_KEY = 'autoswe_col_split_pct';
+const DEFAULT_COL_SPLIT_PCT = 50;
+const MIN_COL_PANE_PX = 280;
+const COL_RESIZER_WIDTH_PX = 10;
+
+function clampSplit(pct, containerSize, { minPx, resizerPx, minFloor, maxCeil }) {
+  let minPct = minFloor;
+  let maxPct = maxCeil;
+
+  if (containerSize > 0) {
+    const available = Math.max(containerSize - resizerPx, 1);
+    if (available >= minPx * 2) {
+      minPct = Math.max(minFloor, (minPx / available) * 100);
+      maxPct = Math.min(maxCeil, 100 - minPct);
+    } else {
+      minPct = 50;
+      maxPct = 50;
     }
-    cout << maxSum << "\\n";
-    return 0;
-}`;
-
-const INITIAL_EVENTS = [
-  {
-    timestamp: '13:18:04',
-    title: 'Analyzed problem',
-    detail: "Identified this as maximum subarray sum.\nSelected Kadane's algorithm.",
-    done: false
-  },
-  {
-    timestamp: '13:18:07',
-    title: 'Generated solution',
-    detail: "Created C++20 implementation using Kadane's algorithm with O(n) time and O(1) space.",
-    done: false
-  },
-  {
-    timestamp: '13:18:09',
-    title: 'Compiled with g++',
-    detail: 'Compilation successful (no errors).',
-    done: false
-  },
-  {
-    timestamp: '13:18:09',
-    title: 'Executed test case',
-    detail: 'Ran with provided input. Output matches expected result.',
-    done: false
-  },
-  {
-    timestamp: '13:18:09',
-    title: 'Task completed',
-    detail: 'Solution passed all test cases.',
-    done: true
   }
-];
+
+  return Math.round(Math.min(maxPct, Math.max(minPct, pct)) * 100) / 100;
+}
+
+function clampRightSplit(pct, containerHeight) {
+  return clampSplit(pct, containerHeight, {
+    minPx: MIN_RIGHT_PANE_PX,
+    resizerPx: RESIZER_HEIGHT_PX,
+    minFloor: 20,
+    maxCeil: 80,
+  });
+}
+
+function clampColSplit(pct, containerWidth) {
+  return clampSplit(pct, containerWidth, {
+    minPx: MIN_COL_PANE_PX,
+    resizerPx: COL_RESIZER_WIDTH_PX,
+    minFloor: 25,
+    maxCeil: 75,
+  });
+}
+
+function readStoredSplit(key, fallback, clampFn) {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed)) {
+      return clampFn(parsed, 0);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return fallback;
+}
+
+function saveStoredSplit(key, pct) {
+  try {
+    localStorage.setItem(key, String(pct));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function readStoredRightSplit() {
+  return readStoredSplit(RIGHT_SPLIT_STORAGE_KEY, DEFAULT_RIGHT_SPLIT_PCT, clampRightSplit);
+}
+
+function readStoredColSplit() {
+  return readStoredSplit(COL_SPLIT_STORAGE_KEY, DEFAULT_COL_SPLIT_PCT, clampColSplit);
+}
 
 const PRESETS = [
   {
     id: 'custom',
     title: 'Custom Problem',
     subtitle: '',
-    // prompt: 'Write a C++20 program that reads N integers, and prints the maximum contiguous subarray sum.',
-    // stdin: '5\n1 2 -3 4 5',
-    // expected: '9'
+    prompt: '',
+    stdin: '',
+    expected: ''
   },
   {
     id: 'repo',
@@ -197,7 +219,7 @@ export default function App() {
     };
 
     checkSession();
-  }, [isAuthenticated]);
+  }, []);
 
   const [activePreset, setActivePreset] = useState('custom');
   const [description, setDescription] = useState(PRESETS[0].prompt);
@@ -216,64 +238,168 @@ export default function App() {
   const [sandboxSummary, setSandboxSummary] = useState(null);
   const [rawOutput, setRawOutput] = useState(null);
 
+  const [rightSplitPct, setRightSplitPct] = useState(readStoredRightSplit);
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
 
-  const [recentRuns, setRecentRuns] = useState([]);
-  const [historyLoading, setHistoryLoading] = useState(true);
-  const [historyError, setHistoryError] = useState('');
-
+  const [colSplitPct, setColSplitPct] = useState(readStoredColSplit);
+  const [isDraggingColSplit, setIsDraggingColSplit] = useState(false);
 
   const esRef = useRef(null);
   const fileInputRef = useRef(null);
   const traceEndRef = useRef(null);
+  const rightColRef = useRef(null);
+  const dragCleanupRef = useRef(null);
+  const latestSplitRef = useRef(rightSplitPct);
+  const colSplitRef = useRef(null);
+  const colDragCleanupRef = useRef(null);
+  const latestColSplitRef = useRef(colSplitPct);
+
+  useEffect(() => {
+    latestSplitRef.current = rightSplitPct;
+  }, [rightSplitPct]);
+
+  useEffect(() => {
+    latestColSplitRef.current = colSplitPct;
+  }, [colSplitPct]);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      colDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleSplitPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!rightColRef.current) return;
+
+    e.preventDefault();
+    e.currentTarget.focus({ preventScroll: true });
+    dragCleanupRef.current?.();
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'row-resize';
+    setIsDraggingSplit(true);
+
+    const handlePointerMove = (moveEvent) => {
+      const container = rightColRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const available = Math.max(rect.height - RESIZER_HEIGHT_PX, 1);
+      const rawPct =
+        ((moveEvent.clientY - rect.top - RESIZER_HEIGHT_PX / 2) / available) * 100;
+      const nextPct = clampRightSplit(rawPct, rect.height);
+      latestSplitRef.current = nextPct;
+      setRightSplitPct(nextPct);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      setIsDraggingSplit(false);
+      saveStoredSplit(RIGHT_SPLIT_STORAGE_KEY, latestSplitRef.current);
+      dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handleSplitDoubleClick = () => {
+    latestSplitRef.current = DEFAULT_RIGHT_SPLIT_PCT;
+    setRightSplitPct(DEFAULT_RIGHT_SPLIT_PCT);
+    saveStoredSplit(RIGHT_SPLIT_STORAGE_KEY, DEFAULT_RIGHT_SPLIT_PCT);
+  };
+
+  const handleSplitKeyDown = (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 3;
+    const delta = e.key === 'ArrowUp' ? -step : step;
+    const containerHeight = rightColRef.current?.getBoundingClientRect().height || 0;
+    const nextPct = clampRightSplit(latestSplitRef.current + delta, containerHeight);
+    latestSplitRef.current = nextPct;
+    setRightSplitPct(nextPct);
+    saveStoredSplit(RIGHT_SPLIT_STORAGE_KEY, nextPct);
+  };
+
+  const handleColSplitPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!colSplitRef.current) return;
+
+    e.preventDefault();
+    e.currentTarget.focus({ preventScroll: true });
+    colDragCleanupRef.current?.();
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    setIsDraggingColSplit(true);
+
+    const handlePointerMove = (moveEvent) => {
+      const container = colSplitRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const available = Math.max(rect.width - COL_RESIZER_WIDTH_PX, 1);
+      const rawPct =
+        ((moveEvent.clientX - rect.left - COL_RESIZER_WIDTH_PX / 2) / available) * 100;
+      const nextPct = clampColSplit(rawPct, rect.width);
+      latestColSplitRef.current = nextPct;
+      setColSplitPct(nextPct);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      setIsDraggingColSplit(false);
+      saveStoredSplit(COL_SPLIT_STORAGE_KEY, latestColSplitRef.current);
+      colDragCleanupRef.current = null;
+    };
+
+    colDragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handleColSplitDoubleClick = () => {
+    latestColSplitRef.current = DEFAULT_COL_SPLIT_PCT;
+    setColSplitPct(DEFAULT_COL_SPLIT_PCT);
+    saveStoredSplit(COL_SPLIT_STORAGE_KEY, DEFAULT_COL_SPLIT_PCT);
+  };
+
+  const handleColSplitKeyDown = (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 3;
+    const delta = e.key === 'ArrowLeft' ? -step : step;
+    const containerWidth = colSplitRef.current?.getBoundingClientRect().width || 0;
+    const nextPct = clampColSplit(latestColSplitRef.current + delta, containerWidth);
+    latestColSplitRef.current = nextPct;
+    setColSplitPct(nextPct);
+    saveStoredSplit(COL_SPLIT_STORAGE_KEY, nextPct);
+  };
 
   useEffect(() => {
     traceEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [traceItems]);
 
-  useEffect(() => {
-    const fetchRecentRuns = async () => {
-      try {
-        setHistoryLoading(true);
-        setHistoryError('');
-
-        // const response = await fetch('/api/agent/runs');
-        // In App.jsx (around line 240)
-        const response = await fetch('/api/agent/runs', {
-          method: 'GET',
-          credentials: 'include', // <--- Add this exact line
-          headers: {
-            'Content-Type': 'application/json'
-          }
-        });
-        // const response = await fetch(
-        //   '/api/agent/runs',
-        //   {
-        //     credentials: 'include',
-        //   }
-        // );
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-
-        const data = await response.json();
-        setRecentRuns(data.runs || []);
-      } catch (error) {
-        console.error('Failed to load recent runs:', error);
-        setHistoryError('Could not load saved runs.');
-      } finally {
-        setHistoryLoading(false);
-      }
-    };
-
-    fetchRecentRuns();
-  }, []);
-
   const handlePresetSelect = (preset) => {
     setActivePreset(preset.id);
-    setDescription(preset.prompt);
-    setStdinInput(preset.stdin);
-    setExpectedOutput(preset.expected);
+    setDescription(preset.prompt ?? '');
+    setStdinInput(preset.stdin ?? '');
+    setExpectedOutput(preset.expected ?? '');
     setMidTab('spec'); // <-- Switches back to Problem Specification when picking a preset
   };
 
@@ -377,7 +503,7 @@ export default function App() {
           }
         ]);
 
-        } else if (data.type === 'SANDBOX_RESULT') {
+      } else if (data.type === 'SANDBOX_RESULT') {
         const r = data.result || {};
         const passed = Boolean(r.passed);
         setRawOutput(r);
@@ -406,25 +532,16 @@ export default function App() {
           },
           ...(passed && !prev.some((item) => item.done)
             ? [
-                {
-                  timestamp: now,
-                  title: 'Task completed',
-                  detail: 'Solution passed all test cases.',
-                  done: true
-                }
-              ]
+              {
+                timestamp: now,
+                title: 'Task completed',
+                detail: 'Solution passed all test cases.',
+                done: true
+              }
+            ]
             : [])
         ]);
         if (passed) {
-          const presetObj = PRESETS.find((p) => p.id === activePreset);
-          setRecentRuns((prev) => [
-            {
-              name: presetObj ? presetObj.title : 'Custom problem',
-              date: `Oct 26, 2025  ${now.slice(0, 5)}`,
-              status: 'success'
-            },
-            ...prev.slice(0, 2)
-          ]);
           setRunning(false);
         }
       } else if (data.type === 'FINAL_ANSWER') {
@@ -445,6 +562,7 @@ export default function App() {
             }
           ];
         });
+        
         setRunning(false);
       } else if (data.type === 'MAX_ITERATIONS_REACHED') {
         setTraceItems((prev) => {
@@ -461,163 +579,6 @@ export default function App() {
           ];
         });
         setRunning(false);
-      
-      // } else if (data.type === 'SANDBOX_RESULT') {
-      //   const r = data.result || {};
-      //   const passed = Boolean(r.passed);
-      //   setRawOutput(r);
-      //   setSandboxSummary({
-      //     passed,
-      //     statusText: passed
-      //       ? 'Output matches expected result.'
-      //       : `Status: ${r.status || 'FAILED'}`,
-      //     compileTime: '0.18s',
-      //     runTime: `${((r.execution_time_ms || 10) / 1000).toFixed(2)}s`,
-      //     memory: '3.2 MB',
-      //     stdin: stdinInput,
-      //     expected: expectedOutput,
-      //     actual: (r.stdout || '').trim(),
-      //     stderr: r.stderr || ''
-      //   });
-      //   setTraceItems((prev) => [
-      //     ...prev,
-      //     {
-      //       timestamp: now,
-      //       title: `Executed test case (${r.status || 'DONE'})`,
-      //       detail: passed
-      //         ? `Ran in ${r.execution_time_ms || 0}ms. Output matches expected result.`
-      //         : `Sandbox reported ${r.status || 'error'}. Self-healing...`,
-      //       done: false
-      //     },
-      //     ...(passed
-      //       ? [
-      //         {
-      //           timestamp: now,
-      //           title: 'Task completed',
-      //           detail: 'Solution passed all test cases.',
-      //           done: true
-      //         }
-      //       ]
-      //       : [])
-      //   ]);
-      //   if (passed) {
-      //     const presetObj = PRESETS.find((p) => p.id === activePreset);
-      //     setRecentRuns((prev) => [
-      //       {
-      //         name: presetObj ? presetObj.title : 'Custom problem',
-      //         date: `Oct 26, 2025  ${now.slice(0, 5)}`,
-      //         status: 'success'
-      //       },
-      //       ...prev.slice(0, 2)
-      //     ]);
-      //     setRunning(false);
-      //   }
-
-      //   //  } else if (data.type === 'FINAL_ANSWER') {
-
-      // } else if (data.type === 'FINAL_ANSWER') {
-      //   const isSolved = Boolean(data.solved);
-      //   setTraceItems((prev) => [
-      //     ...prev,
-      //     {
-      //       timestamp: now,
-      //       title: isSolved ? 'Task completed' : 'Agent loop finished (Unverified)',
-      //       detail: isSolved
-      //         ? 'Solution passed all test cases.'
-      //         : 'Agent stopped without passing sandbox verification.',
-      //       done: true,
-      //       failed: !isSolved
-      //     }
-      //   ]);
-      //   const presetObj = PRESETS.find((p) => p.id === activePreset);
-      //   setRecentRuns((prev) => [
-      //     {
-      //       name: presetObj ? presetObj.title : 'Custom problem',
-      //       date: `Oct 26, 2025  ${now.slice(0, 5)}`,
-      //       status: isSolved ? 'success' : 'failed'
-      //     },
-      //     ...prev.slice(0, 2)
-      //   ]);
-      //   setRunning(false);
-      //   es.close();
-      // } else if (data.type === 'MAX_ITERATIONS_REACHED') {
-      //   setTraceItems((prev) => [
-      //     ...prev,
-      //     {
-      //       timestamp: now,
-      //       title: 'Max iterations reached',
-      //       detail: data.message || 'Reached maximum iterations without passing verification.',
-      //       done: true,
-      //       failed: true
-      //     }
-      //   ]);
-      //   setRunning(false);
-        // es.close();
-
-        const isSolved = Boolean(data.solved);
-        setTraceItems((prev) => [
-          ...prev,
-          {
-            timestamp: now,
-            title: isSolved ? 'Task completed' : 'Agent loop finished (Unverified)',
-            detail: isSolved
-              ? 'Solution passed all test cases.'
-              : 'Agent stopped without passing sandbox verification.',
-            done: true,
-            failed: !isSolved
-          }
-        ]);
-        const presetObj = PRESETS.find((p) => p.id === activePreset);
-        setRecentRuns((prev) => [
-          {
-            name: presetObj ? presetObj.title : 'Custom problem',
-            date: `Oct 26, 2025  ${now.slice(0, 5)}`,
-            status: isSolved ? 'success' : 'failed'
-          },
-          ...prev.slice(0, 2)
-        ]);
-        setRunning(false);
-        es.close();
-      } else if (data.type === 'MAX_ITERATIONS_REACHED') {
-        setTraceItems((prev) => [
-          ...prev,
-          {
-            timestamp: now,
-            title: 'Max iterations reached',
-            detail: data.message || 'Reached maximum iterations without passing verification.',
-            done: true,
-            failed: true
-          }
-        ]);
-        setRunning(false);
-        es.close();
-        const solved = data.solved === true;
-
-        setTraceItems((prev) => [
-          ...prev,
-          {
-            timestamp: now,
-            title: solved ? 'Task completed' : 'Task failed',
-            detail: solved
-              ? 'Solution passed all test cases.'
-              : 'Agent finished without successfully passing all test cases.',
-            done: solved
-          }
-        ]);
-
-        const presetObj = PRESETS.find((p) => p.id === activePreset);
-
-        setRecentRuns((prev) => [
-          {
-            name: presetObj ? presetObj.title : 'Custom problem',
-            date: `Oct 26, 2025  ${now.slice(0, 5)}`,
-            status: solved ? 'success' : 'failed'
-          },
-          ...prev.slice(0, 2)
-        ]);
-
-        setRunning(false);
-
       } else if (data.type === 'ERROR') {
         setTraceItems((prev) => [
           ...prev,
@@ -716,7 +677,8 @@ export default function App() {
   if (!isAuthenticated && currentPage !== '#about') {
     return (
       <Auth
-        onAuthSuccess={() => {
+        onAuthSuccess={(user) => {
+          setCurrentUser(user || null);
           setIsAuthenticated(true);
           window.location.hash = '#workspace';
         }}
@@ -774,13 +736,20 @@ export default function App() {
         <div className="topbar-right">
           {currentUser?.name && (
             <div
-              className="user-profile-pill"
-              title={`Signed in as ${currentUser.name} (${currentUser.email})`}
+              className={`user-profile-pill ${currentUser.isGuest ? 'is-guest' : ''}`}
+              title={
+                currentUser.isGuest
+                  ? 'Guest Demo session — isolated run history'
+                  : `Signed in as ${currentUser.name} (${currentUser.email})`
+              }
             >
               <span className="user-avatar-circle">
                 {currentUser.name.trim().charAt(0).toUpperCase()}
               </span>
               <span className="user-display-name">{currentUser.name}</span>
+              {currentUser.isGuest && (
+                <span className="user-guest-tag">Guest Demo</span>
+              )}
             </div>
           )}
 
@@ -818,8 +787,16 @@ export default function App() {
                   throw new Error('Logout failed');
                 }
 
+                esRef.current?.abort?.();
+                setRunning(false);
+                setCurrentUser(null);
                 setIsAuthenticated(false);
-                window.location.hash = '#workspace';
+                setCurrentPage('#workspace');
+                window.history.replaceState(
+                  null,
+                  '',
+                  window.location.pathname + window.location.search
+                );
               } catch (error) {
                 console.error('Logout failed:', error);
                 alert('Unable to log out. Please try again.');
@@ -834,7 +811,7 @@ export default function App() {
       {/* Main 3-Column Grid */}
       {/* <main className="main-grid"> */}
       {currentPage === '#history' ? (
-        <History />
+        <History currentUser={currentUser} />
       ) : currentPage === '#about' ? (
         <About />
       ) : (
@@ -964,8 +941,13 @@ export default function App() {
           </aside>
 
 
-          {/* MIDDLE COLUMN: Single Full-Height Card with Problem Spec & Agent Trace Tabs */}
-          <section className="middle-col">
+          {/* RESIZABLE MIDDLE + RIGHT COLUMNS */}
+          <div className="workspace-split-area" ref={colSplitRef}>
+            {/* MIDDLE COLUMN: Single Full-Height Card with Problem Spec & Agent Trace Tabs */}
+            <section
+              className="middle-col"
+              style={{ flex: `${colSplitPct} 1 0%` }}
+            >
             <div className="gold-card mid-tabbed-card">
               {/* 2-Tab Header Bar */}
               <div className="mid-tabbar">
@@ -1114,10 +1096,35 @@ export default function App() {
             </div>
           </section>
 
-          {/* RIGHT COLUMN: Code Editor + Execution Results */}
-          <section className="right-col">
+          {/* Draggable Vertical Column Resizer */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Agent Trace and Generated Solution columns"
+            aria-valuenow={Math.round(colSplitPct)}
+            aria-valuemin={25}
+            aria-valuemax={75}
+            tabIndex={0}
+            className={`col-resizer ${isDraggingColSplit ? 'is-dragging' : ''}`}
+            title="Drag to resize • Double-click to reset"
+            onPointerDown={handleColSplitPointerDown}
+            onDoubleClick={handleColSplitDoubleClick}
+            onKeyDown={handleColSplitKeyDown}
+          >
+            <span className="col-resizer-line" />
+          </div>
+
+          {/* RIGHT COLUMN: Code Editor + Resizable Divider + Execution Results */}
+          <section
+            className="right-col"
+            ref={rightColRef}
+            style={{ flex: `${100 - colSplitPct} 1 0%` }}
+          >
             {/* Code Editor Card */}
-            <div className="gold-card editor-card">
+            <div
+              className="gold-card editor-card"
+              style={{ flex: `${rightSplitPct} 1 0%` }}
+            >
               <div className="editor-tabbar">
                 <div className="editor-tabs-left">
                   <div className="editor-tab active">
@@ -1212,8 +1219,29 @@ export default function App() {
               </div>
             </div>
 
+            {/* Draggable Horizontal Resizer */}
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize Generated Solution and Execution Results panes"
+              aria-valuenow={Math.round(rightSplitPct)}
+              aria-valuemin={20}
+              aria-valuemax={80}
+              tabIndex={0}
+              className={`pane-resizer ${isDraggingSplit ? 'is-dragging' : ''}`}
+              title="Drag to resize • Double-click to reset"
+              onPointerDown={handleSplitPointerDown}
+              onDoubleClick={handleSplitDoubleClick}
+              onKeyDown={handleSplitKeyDown}
+            >
+              <span className="pane-resizer-line" />
+            </div>
+
             {/* Execution Results Card */}
-            <div className="gold-card results-card">
+            <div
+              className="gold-card results-card"
+              style={{ flex: `${100 - rightSplitPct} 1 0%` }}
+            >
               <div className="card-title-bar">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E5B84B" strokeWidth="2">
                   <rect x="3" y="3" width="18" height="18" rx="3" />
@@ -1308,6 +1336,7 @@ export default function App() {
               </div>
             </div>
           </section>
+          </div>
         </main>
       )}
     </div>
