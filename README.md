@@ -216,9 +216,25 @@ Results are printed to stdout and written to `benchmarks/latest-results.json`.
 
 | Model | Mode | Problems | Pass Rate (`pass@k`) | First-Try (`pass@1`) | Self-Healed | Avg Iter (Solved) | Latency Median / p95 |
 | ----- | ---- | -------- | -------------------- | -------------------- | ----------- | ----------------- | -------------------- |
+| `gemini-3.1-flash-lite` | Live (`external` hardened `autoswe-sandbox:latest`, real `g++`) | 15 | 15 / 15 (100%) | 15 / 15 (100%) | 0 | 1 | 14554 ms / 15727 ms |
 | `gemini-2.5-flash` | Live | 15 | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ |
-| `gemini-3.1-flash-lite-preview` | Live | 15 | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ |
 | `mock-deterministic-eval` | Mock smoke-check | 15 | Verified via `node scripts/run-eval.js --mock` (not a live LLM score) | — | — | — | — |
+
+**Latest verified live run (`benchmarks/latest-results.json`):**
+
+- **Mode:** `live` (external hardened `autoswe-sandbox:latest` Docker container, real `g++`)
+- **Model:** `gemini-3.1-flash-lite`
+- **Date:** `2026-12-29T04:27:22.275Z`
+- **`MAX_ITERATIONS`:** `10`
+- **Passed:** `15 / 15 (100%)`
+- **First-try `pass@1`:** `15 / 15 (100%)`
+- **Self-healed:** `0` (`pass@k: 100%`)
+- **Average iterations (solved):** `1`
+- **Latency median / p95:** `14554 ms` / `15727 ms`
+
+> **Notes:**
+> - Most of the per-problem latency comes from the `~11.1–11.9s` rate-limiter wait between LLM requests, while sandbox execution itself took `2–9 ms` (for example, the first problem without a prior cooldown completed in `2235 ms`).
+> - Because all 15 problems passed on Iteration 1, this run verifies end-to-end reliability and authoritative hidden-test execution rather than stressing multi-iteration self-healing.
 
 ## License
 
