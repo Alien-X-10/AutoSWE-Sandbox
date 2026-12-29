@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      REQUIRE_GPP: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+
+      - name: Install g++ (C++20 compiler)
+        run: sudo apt-get update && sudo apt-get install -y g++
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install client dependencies
+        run: npm --prefix client ci
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Lint client
+        run: npm --prefix client run lint
+
+      - name: Build client
+        run: npm --prefix client run build
+
+      - name: Smoke-check eval harness (mock mode)
+        run: node scripts/run-eval.js --mock

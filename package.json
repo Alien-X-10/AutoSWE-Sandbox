@@ -13,11 +13,19 @@
     "openai": "^4.52.0",
     "pg": "^8.23.1"
   },
-  "description": "",
-  "license": "ISC",
+  "description": "Autonomous C++20 SWE agent orchestrator with hardened execution sandbox, SSE telemetry, and PostgreSQL persistence.",
+  "license": "MIT",
   "author": "",
   "scripts": {
-    "dev": "concurrently \"node server.js\" \"npm --prefix client run dev\""
+    "dev": "concurrently \"node --watch-path=server.js --watch-path=agent.js --watch-path=auth.js --watch-path=db.js --watch-path=runStore.js --watch-path=sandbox server.js\" \"npm --prefix client run dev\"",
+    "start": "node server.js",
+    "sandbox": "node sandbox/sandbox-server.js",
+    "test": "node --test tests/sandbox.test.js tests/orchestrator.test.js",
+    "lint": "npm --prefix client run lint",
+    "build": "npm --prefix client run build",
+    "cli": "node agent.js",
+    "eval": "node scripts/run-eval.js",
+    "eval:mock": "node scripts/run-eval.js --mock"
   },
   "devDependencies": {
     "concurrently": "^10.0.6"

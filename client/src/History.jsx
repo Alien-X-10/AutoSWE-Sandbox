@@ -1,6 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import './History.css';
 
+function formatSuiteBadge(suiteSummary) {
+    if (!suiteSummary || !suiteSummary.totalCount) return '';
+    const {
+        passedCount = 0,
+        totalCount = 0,
+        hiddenPassed = 0,
+        hiddenTotal = 0,
+    } = suiteSummary;
+    const hiddenFailed = Math.max(0, hiddenTotal - hiddenPassed);
+    const base = `${passedCount} / ${totalCount} tests passed`;
+    return hiddenFailed > 0 ? `${base} · ${hiddenFailed} hidden failed` : base;
+}
+
 /**
  * Normalizes both Schema v2 events and legacy (Runs #1-#32) events
  * into a consistent structure for the Execution Trace UI.
@@ -68,15 +81,28 @@ function normalizeRunEvents(rawEvents = []) {
         else if (type === 'THOUGHT') category = 'reasoning';
         else if (type === 'SANDBOX_RESULT') category = 'sandbox';
 
-        // Pair sandbox I/O with preceding TOOL_CALL if legacy event lacks p.io
+        // Pair sandbox I/O with preceding TOOL_CALL if legacy event lacks p.io (never for hidden failures)
         const fallbackIO = (iteration && ioByIteration[iteration]) || {};
         const resultObj = p.result || {};
-        const io = {
-            stdin: p.io?.stdin ?? fallbackIO.stdin ?? '',
-            expectedOutput: p.io?.expectedOutput ?? fallbackIO.expectedOutput ?? '',
-            actualOutput: p.io?.actualOutput ?? resultObj.stdout ?? '',
-            stderr: p.io?.stderr ?? resultObj.stderr ?? '',
-        };
+        const hiddenFailure = Boolean(p.io?.hiddenFailure);
+        const io = hiddenFailure
+            ? {
+                stdin: '',
+                expectedOutput: '',
+                actualOutput: '',
+                stderr: p.io?.stderr ?? resultObj.stderr ?? '',
+                hiddenFailure: true,
+            }
+            : {
+                stdin: p.io?.stdin ?? fallbackIO.stdin ?? '',
+                expectedOutput: p.io?.expectedOutput ?? fallbackIO.expectedOutput ?? '',
+                actualOutput: p.io?.actualOutput ?? resultObj.stdout ?? '',
+                stderr: p.io?.stderr ?? resultObj.stderr ?? '',
+                hiddenFailure: false,
+            };
+
+        const suiteSummary = p.suiteSummary || null;
+        const testResults = Array.isArray(p.testResults) ? p.testResults : [];
 
         const sandboxMeta = p.sandboxMeta || {
             language: 'C++20',
@@ -97,6 +123,8 @@ function normalizeRunEvents(rawEvents = []) {
             createdAt: ev.created_at || p.timestamp || null,
             payload: p,
             io,
+            suiteSummary,
+            testResults,
             sandboxMeta,
             codeByIteration,
         };
@@ -558,6 +586,16 @@ export default function History({ currentUser = null }) {
                                     : `✖ ${p.result?.status || 'FAILED'}`}
                             </span>
 
+                            {ev.suiteSummary && (
+                                <span
+                                    className={`suite-pass-badge ${
+                                        p.result?.passed ? 'pass' : 'fail'
+                                    }`}
+                                >
+                                    {formatSuiteBadge(ev.suiteSummary)}
+                                </span>
+                            )}
+
                             <div className="trace-meta-row">
                                 <span className="trace-meta-chip">
                                     ⏱ {p.result?.execution_time_ms ?? 0}ms
@@ -574,8 +612,32 @@ export default function History({ currentUser = null }) {
                             </div>
                         </div>
 
+                        {/* Multi-case test status chips */}
+                        {ev.testResults.length > 1 && (
+                            <div className="suite-chip-row">
+                                {ev.testResults.map((tc) => (
+                                    <span
+                                        key={tc.id}
+                                        className={`suite-case-chip ${
+                                            tc.passed ? 'pass' : 'fail'
+                                        }`}
+                                    >
+                                        {tc.passed ? '✔' : '✕'}{' '}
+                                        {tc.hidden
+                                            ? `${tc.id} (hidden)`
+                                            : tc.name || tc.id}
+                                    </span>
+                                ))}
+                            </div>
+                        )}
+
                         {/* Standard I/O Comparison Grid */}
-                        {(ev.io.stdin ||
+                        {ev.io.hiddenFailure ? (
+                            <div className="hidden-case-notice">
+                                Representative failure occurred on a hidden test case.
+                                Inputs, expected outputs, and stdout are withheld.
+                            </div>
+                        ) : (ev.io.stdin ||
                             ev.io.expectedOutput ||
                             ev.io.actualOutput) && (
                             <div className="sandbox-io-grid">

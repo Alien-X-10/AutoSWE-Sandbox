@@ -1,265 +1,225 @@
 # AutoSWE Sandbox
 
-**An autonomous AI-powered C++ coding agent that writes code, executes it against test cases, analyzes failures, and iteratively attempts to correct its solutions.**
+**An autonomous C++20 software engineering agent that writes code, verifies it against multi-case public and hidden test suites inside a hardened execution sandbox, analyzes failures, and iteratively self-heals until all tests pass.**
 
-AutoSWE Sandbox combines an LLM-driven reasoning loop, a Node.js orchestration server, a C++20 execution service, and a React frontend to explore how AI agents can automate parts of the software development workflow.
+AutoSWE Sandbox combines a ReAct LLM orchestrator (Node.js + Express + SSE), a React 19 / Vite telemetry IDE, Neon PostgreSQL persistence with Guest Demo authentication, and a consolidated, hardened Node.js C++20 execution sandbox (`sandbox/sandbox-server.js`).
 
-## Overview
+## Live Demo / Preview
 
-Traditional coding assistants generate code and leave testing and debugging to the developer. AutoSWE Sandbox experiments with a more iterative approach: the agent generates a solution, submits it for execution, receives structured feedback, and uses that feedback to attempt a correction.
+- **Frontend Deployment (Vercel):** _Add your live Vercel URL here_ (API routes under `/api/*` proxy to the Render backend via `client/vercel.json`)
+- **Backend API (Render):** `https://autoswe-sandbox.onrender.com/api/health`
+- **Preview GIF / Screenshot:** _Add a recorded self-healing demo GIF here_
 
-The project uses a **Reason–Act–Observe** workflow inspired by the ReAct agent pattern.
-
-### Key Features
-
-- **Autonomous problem-solving loop:** Uses an LLM to generate C++20 solutions and decide when another correction attempt is needed.
-- **Tool-calling architecture:** Exposes code execution through a structured `execute_cpp_code` tool.
-- **Compile-and-run workflow:** Compiles submitted C++ source code using `g++` and executes it with supplied standard input.
-- **Feedback-driven correction:** Feeds compilation errors, runtime errors, and incorrect output back into the agent's conversation.
-- **Iteration limits:** Configurable maximum number of LLM reasoning iterations.
-- **Request pacing:** Serializes LLM requests and enforces a minimum interval between request starts.
-- **Real-time progress streaming:** Streams agent events to clients using Server-Sent Events (SSE).
-- **Mock execution endpoint:** Provides a mock sandbox endpoint for testing parts of the orchestration workflow without the execution service.
-- **Web interface:** Includes a React/Vite frontend for the project.
+> Click **Continue as Guest (1-Click Demo)** on the sign-in screen to launch an isolated demo session (`@demo.local`) with separate run history (auto-pruned after 24 hours).
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    A[React Frontend] -->|HTTP / SSE| B[Express Orchestrator]
-    B --> C[LLM API]
-    C -->|Tool call| B
-    B --> D[C++ Execution Service]
-    D --> E[g++ Compiler]
-    E --> F[Execute Test Input]
-    F --> G[Structured Execution Result]
-    G --> B
-    B -->|Feedback for next iteration| C
-    B -->|Progress Events| A
+    UI["React 19 + Vite IDE (Vercel)"] -->|HTTP + SSE + Session Cookie| API["Express SSE Orchestrator (Render / :3001)"]
+    API -->|Users, Sessions, Runs, Schema v2 Events| DB[("Neon PostgreSQL")]
+    API -->|OpenAI-compatible Chat Completions| LLM["LLM Provider (Gemini / OpenAI / Local Ollama)"]
+    LLM -->|JSON Tool Calls| API
+    API -->|POST /api/v1/execute (Public + Hidden Suite)| SBX["C++20 Execution Sandbox (sandbox/sandbox-server.js :8080)"]
+    SBX -->|g++ -std=c++20 -O2 (No Shell, env: {})| BIN["Compiled Binary (Process Group Timeout + 64 KiB Cap)"]
+    BIN -->|Per-Case Verdict| SBX
+    SBX -->|Results| API
+    API -->|Redacted Hidden Test Feedback| LLM
+    API -->|Schema v2 SSE Telemetry| UI
 ```
 
-### Agent Workflow
+### Key Capabilities
 
-1. **Receive:** Accept a programming problem and its constraints.
-2. **Reason:** Ask the configured LLM to analyze the problem and produce a solution.
-3. **Execute:** Receive the tool call and send its C++ source code, standard input, and expected output to the sandbox service.
-4. **Observe:** Collect compilation diagnostics, execution results, and output comparisons.
-5. **Correct:** If verification fails, append the execution feedback to the conversation so the LLM can attempt a fix.
-6. **Terminate:** Stop when the sandbox reports a passing result, the model returns a final response, or the maximum iteration limit is reached.
-
-A passing result indicates that the submitted program matched the supplied expected output for that execution. It does not, by itself, prove correctness for every possible test case.
-
-## Tech Stack
-
-| Component                          | Technology                              |
-| ---------------------------------- | --------------------------------------- |
-| Agent runtime                      | Node.js, JavaScript (ES modules)        |
-| LLM integration                    | OpenAI-compatible Chat Completions API  |
-| Backend                            | Express.js                              |
-| Streaming                          | Server-Sent Events (SSE)                |
-| Execution service                  | Node.js, `g++`, C++20                   |
-| Frontend                           | React, Vite                             |
-| Container configuration            | Dockerfile                              |
-| Alternative sandbox implementation | Go source included in `sandbox/main.go` |
+- **Authoritative Multi-Case + Hidden Test Verification:** Compiles `solution.cpp` once per iteration and runs all public and hidden test cases. Built-in presets include public samples plus hidden edge cases (64-bit overflow, all-negative arrays, `N=0`/`N=1`, boundary indices).
+- **Strict Hidden Test Redaction:** Hidden case `stdin`, `expected_output`, and `stdout` are stripped from both LLM tool feedback (`formatSandboxFeedback()`) and client-facing SSE `SANDBOX_RESULT` payloads (`suiteSummary` + redacted `testResults`).
+- **Consolidated Hardened Sandbox (`sandbox/sandbox-server.js`):**
+  - Shell-free `execFile` (`g++ -std=c++20 -O2`) and `spawn` (no `shell: true`; stdin piped directly).
+  - Empty child environment (`env: {}`) so untrusted binaries cannot read `LLM_API_KEY`, `DATABASE_URL`, or `SESSION_SECRET`.
+  - Compilation timeout (default `5000ms`), per-test wall-clock timeout (default `2000ms`, capped at `5000ms`) with POSIX process-group `SIGKILL`, `64 KiB` byte cap per output stream, bounded concurrency semaphore, and guaranteed temp directory cleanup.
+  - Remote Wandbox fallback removed by default; strictly opt-in via `ALLOW_CLOUD_FALLBACK=true`.
+- **PostgreSQL Persistence & Auth:** Session-backed auth (`bcrypt`, `connect-pg-simple`, IP rate limiting, stale-session protection, Guest Demo accounts) storing data across `users`, `user_sessions`, `agent_runs`, and `agent_events`.
+- **Schema v2 Execution Trace:** Real-time SSE events (`SYSTEM_READY`, `ITERATION_START`, `THOUGHT`, `TOOL_CALL`, `SANDBOX_RESULT`, `FINAL_ANSWER`, `MAX_ITERATIONS_REACHED`, `STREAM_COMPLETE`, `ERROR`) persisted in strict emission order and replayable in **History** (including legacy Schema v1 run compatibility and suite pass badges).
+- **CI Verified:** GitHub Actions (`.github/workflows/ci.yml`) installs `g++` on Node.js 24 and runs `npm test` (`REQUIRE_GPP=true`), `npm --prefix client run lint`, `npm --prefix client run build`, and `node scripts/run-eval.js --mock`.
 
 ## Project Structure
 
 ```text
 AutoSWE-Sandbox/
-├── agent.js                  # Agent loop, LLM calls, tool handling
-├── server.js                 # Express API and SSE orchestration
-├── package.json              # Backend dependencies and scripts
-├── package-lock.json
-├── .gitignore
-├── client/
-│   ├── package.json
-│   ├── index.html
-│   └── src/                  # React application source
+├── agent.js                   # ReAct loop, tool schemas, fail-fast LLM config, hidden test redaction
+├── server.js                  # Express API, SSE orchestrator, auth/history routes, createApp()
+├── auth.js                    # Register/login/logout/Guest Demo auth + IP rate limiters
+├── db.js                      # PostgreSQL (Neon) pool configuration
+├── runStore.js                # agent_runs & agent_events persistence helpers
+├── schema.sql                 # Database schema for agent_runs & agent_events
 ├── sandbox/
-│   ├── sandbox-server.js     # C++ compile-and-run API
-│   ├── main.go               # Go sandbox implementation
-│   └── Dockerfile
-└── repo/
-    └── discount.cpp          # Example C++ source file
+│   ├── sandbox-server.js      # Canonical hardened Node.js C++20 sandbox API
+│   ├── package.json           # Minimal ESM dependency manifest for sandbox container
+│   └── Dockerfile             # Hardened node:24-alpine + g++ image (non-root USER + HEALTHCHECK)
+├── docker-compose.yml         # Standalone hardened sandbox container topology
+├── client/                    # React 19 + Vite telemetry IDE (Vercel)
+│   ├── vercel.json            # Production /api/* rewrite proxy to Render backend
+│   └── src/                   # App.jsx, History.jsx, Auth.jsx, assets/About.jsx
+├── tests/
+│   ├── sandbox.test.js        # Real g++ compilation, TLE, SIGSEGV, env isolation, cleanup tests
+│   └── orchestrator.test.js   # Mocked LLM self-healing, redaction, config, auth-before-400 tests
+├── benchmarks/
+│   └── problems.json          # 15 deterministic C++20 benchmark problems (public + hidden suites)
+├── scripts/
+│   └── run-eval.js            # Benchmark evaluation runner (--mock / live)
+├── .github/workflows/ci.yml   # GitHub Actions CI workflow
+├── .env.example               # Documented environment variables
+└── LICENSE                    # MIT License
 ```
 
 ## Getting Started
 
 ### Prerequisites
 
-Install the following tools before running the project:
+- Node.js 24+ and npm
+- `g++` with C++20 support (or Docker for the hardened sandbox container)
+- A PostgreSQL database (e.g., Neon)
+- An API key for an OpenAI-compatible LLM provider (e.g., Gemini or OpenAI), or local Ollama
 
-- Node.js and npm
-- A working C++ compiler (`g++`) that supports C++20
-- An API key for your chosen LLM provider, or a compatible local model endpoint
-- Docker, if you intend to use the supplied container configuration
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/Alien-X-10/AutoSWE-Sandbox.git
-cd AutoSWE-Sandbox
-```
-
-### 2. Install dependencies
+### 1. Install Dependencies
 
 ```bash
 npm install
+npm --prefix client install
 ```
 
-### 3. Configure environment variables
+### 2. Configure Environment
 
-Create a `.env` file in the project root:
-
-```dotenv
-PORT=3001
-
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=your_api_key_here
-LLM_MODEL=gpt-4o
-
-MAX_ITERATIONS=5
-SANDBOX_API_URL=http://localhost:8080/api/v1/execute
-```
-
-Replace the example API key with your own. Use the base URL and model name supported by your provider. For a local model, configure `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` appropriately.
-
-**Never commit your `.env` file or expose API keys in frontend code.**
-
-### 4. Start the C++ execution service
-
-In a separate terminal, from the project root:
+Copy `.env.example` to `.env` and fill in your values:
 
 ```bash
-node sandbox/sandbox-server.js
+cp .env.example .env
 ```
 
-The service listens on port `8080` and exposes the execution endpoint:
+Key requirements:
+- `DATABASE_URL` and `SESSION_SECRET` are required.
+- `LLM_API_KEY` fails fast at startup if missing or blank for non-local providers.
+- For local Ollama, set `LLM_BASE_URL=http://localhost:11434/v1` (or `http://127.0.0.1:11434/v1`) and `LLM_API_KEY=ollama`.
+- Never commit `.env` or expose API keys in frontend code.
 
-```text
-POST /api/v1/execute
-```
+### 3. Run in Development
 
-Ensure `g++` is installed and available on your system's `PATH`.
-
-### 5. Start the orchestrator
-
-In another terminal, from the project root:
-
-```bash
-npm start
-```
-
-The Express server starts on port `3001` by default.
-
-The root package also provides these scripts:
+Start the orchestrator (with embedded sandbox unless `DISABLE_EMBEDDED_SANDBOX=true`) and Vite frontend together:
 
 ```bash
 npm run dev
-npm run cli
 ```
 
-- `npm run dev` starts the Node.js server in watch mode.
-- `npm run cli` runs the agent's command-line smoke test.
+`npm run dev` uses explicit `--watch-path` flags so edits inside `./repo` never restart `server.js`.
 
-The frontend is located in `client/`. Its development script should be reviewed before use because the current script configuration needs correction to avoid recursively invoking itself.
+Available npm scripts:
+- `npm start` — Run the Express orchestrator (auto-starts embedded sandbox unless `DISABLE_EMBEDDED_SANDBOX=true`)
+- `npm run sandbox` — Run `sandbox/sandbox-server.js` standalone on `SANDBOX_PORT` (default `8080`)
+- `npm test` — Run `node --test` suite (`tests/sandbox.test.js` + `tests/orchestrator.test.js`)
+- `npm run lint` — Run ESLint on `client/`
+- `npm run build` — Build the production Vite bundle
+- `npm run cli` — Run the `agent.js` CLI smoke test
+- `npm run eval` / `npm run eval:mock` — Run the 15-problem benchmark harness
+
+## Hardened Sandbox Container Topology
+
+For maximum isolation when executing untrusted C++20 code, run the standalone sandbox container with a read-only root filesystem, dropped capabilities, PID/CPU/memory limits, and no network:
+
+```bash
+docker build -f sandbox/Dockerfile -t autoswe-sandbox .
+docker run --rm --network=none --read-only \
+  --tmpfs /tmp:rw,exec,size=64m --pids-limit=64 \
+  --memory=256m --cpus=1.0 --cap-drop=ALL \
+  --security-opt=no-new-privileges autoswe-sandbox
+```
+
+Or via Compose:
+
+```bash
+docker compose up --build
+```
+
+> **Deployment Note:** Single-container hosts like Render can continue running `server.js` directly (it imports and starts `startSandboxServer({ ignoreInUse: true })` automatically when `DISABLE_EMBEDDED_SANDBOX` is not `true`). When connecting a separate orchestrator container to the Docker sandbox over HTTP, replace `network_mode: "none"` with a dedicated `internal: true` Docker bridge network so the sandbox stays unreachable from the public internet.
 
 ## API Endpoints
 
-| Method | Endpoint                       | Purpose                                                  |
-| ------ | ------------------------------ | -------------------------------------------------------- |
-| `GET`  | `/api/health`                  | Returns service status and configuration information     |
-| `POST` | `/api/agent/stream`            | Starts an agent run and streams progress events over SSE |
-| `GET`  | `/api/agent/stream?prompt=...` | Alternative streaming endpoint for browser-based testing |
-| `POST` | `/api/v1/mock-execute`         | Runs mock execution logic for workflow testing           |
-| `POST` | `/api/v1/execute`              | Compiles and executes C++ source code                    |
+| Method | Endpoint | Auth | Purpose |
+| ------ | -------- | ---- | ------- |
+| `GET` | `/api/health` | Public | Orchestrator health check |
+| `POST` | `/api/auth/register` | Public | Create user account (rate-limited) |
+| `POST` | `/api/auth/login` | Public | Authenticate session cookie (rate-limited) |
+| `POST` | `/api/auth/guest` | Public | Start isolated Guest Demo session (`@demo.local`) |
+| `GET` | `/api/auth/me` | Session | Inspect current user session |
+| `POST` | `/api/auth/logout` | Session | Destroy session cookie |
+| `GET` | `/api/agent/runs` | Session | List up to 50 recent runs for the current user |
+| `GET` | `/api/agent/runs/:id/events` | Session | Fetch Schema v2 (or legacy) execution events for a run |
+| `POST` | `/api/agent/stream` | Session | Run agent with optional `testSuite` / `stdin` / `expectedOutput` and stream SSE |
+| `GET` | `/api/agent/stream?prompt=...` | Session | Browser `EventSource` SSE endpoint (`401` checked before `400`) |
+| `POST` | `/api/v1/mock-execute` | Session | Mock execution endpoint supporting legacy and multi-case payloads |
+| `GET` | `/health` (sandbox `:8080`) | Sandbox | Sandbox health & concurrency stats |
+| `POST` | `/api/v1/execute` (sandbox `:8080`) | Sandbox | Compile once & run legacy or multi-case `test_cases` C++20 suite |
 
-### Example: Start an Agent Run
-
-Send a POST request to `http://localhost:3001/api/agent/stream` with a JSON body:
-
-```json
-{
-  "prompt": "Write a C++20 program that reads N integers and prints their maximum subarray sum. Include a test input and its expected output."
-}
-```
-
-Example using `curl`:
-
-```bash
-curl -N -X POST http://localhost:3001/api/agent/stream \
-  -H "Content-Type: application/json" \
-  -d "{\"prompt\":\"Write a C++20 solution for maximum subarray sum. Include test input and expected output.\"}"
-```
-
-The response is a stream of SSE events representing agent initialization, reasoning, tool calls, sandbox results, errors, and completion.
-
-### Example: Execute C++ Directly
-
-Send a POST request to `http://localhost:8080/api/v1/execute`:
+### Multi-Case `POST /api/v1/execute` Example
 
 ```json
 {
-  "source_code": "#include <iostream>\nusing namespace std;\nint main(){int a,b;cin>>a>>b;cout<<a+b<<'\\n';}",
-  "stdin": "2 3\n",
-  "expected_output": "5"
+  "source_code": "#include <iostream>\nint main(){long long a,b;std::cin>>a>>b;std::cout<<a+b<<'\\n';}",
+  "time_limit_ms": 2000,
+  "test_cases": [
+    { "id": "pub-1", "name": "Small", "stdin": "2 3\n", "expected_output": "5", "hidden": false },
+    { "id": "hid-1", "name": "Overflow", "stdin": "2000000000 2000000000\n", "expected_output": "4000000000", "hidden": true }
+  ]
 }
 ```
 
-The service returns structured information including the pass/fail result, status, exit code, standard output, standard error, and execution time.
+Legacy `{ source_code, stdin, expected_output }` payloads remain supported and normalize to a 1-case suite.
 
 ## Configuration
 
-| Variable          | Purpose                       | Default                                |
-| ----------------- | ----------------------------- | -------------------------------------- |
-| `PORT`            | Orchestrator HTTP port        | `3001`                                 |
-| `LLM_BASE_URL`    | LLM API base URL              | OpenAI API URL                         |
-| `LLM_API_KEY`     | LLM provider API key          | Placeholder fallback in code           |
-| `LLM_MODEL`       | Model identifier              | `gpt-4o` in the agent                  |
-| `MAX_ITERATIONS`  | Maximum agent-loop iterations | `5`                                    |
-| `SANDBOX_API_URL` | Execution service URL         | `http://localhost:8080/api/v1/execute` |
+| Variable | Purpose | Default |
+| -------- | ------- | ------- |
+| `PORT` | Orchestrator HTTP port | `3001` |
+| `NODE_ENV` | Enables `secure` cookies & stricter CORS in `production` | `development` |
+| `CLIENT_ORIGIN` | Comma-separated allowed CORS origins | `http://localhost:5173` (dev) |
+| `DATABASE_URL` | PostgreSQL / Neon connection string | Required |
+| `SESSION_SECRET` | Secret for Express session signing | Required |
+| `LLM_BASE_URL` | OpenAI-compatible API base URL | `https://api.openai.com/v1` |
+| `LLM_API_KEY` | Provider API key (fail-fast if missing on non-local URLs) | Required (`ollama` for local Ollama) |
+| `LLM_MODEL` | Model identifier (e.g. `gemini-2.5-flash`, `gemini-3.1-flash-lite-preview`) | `gpt-4o` |
+| `MAX_ITERATIONS` | Max ReAct iterations (hard-capped at `10`) | `10` |
+| `LLM_REQUEST_GAP_MS` | Minimum interval between LLM calls (ms) | `12500` |
+| `SANDBOX_PORT` | Execution sandbox HTTP port | `8080` |
+| `SANDBOX_API_URL` | Execution sandbox endpoint URL | `http://localhost:8080/api/v1/execute` |
+| `SANDBOX_COMPILE_TIMEOUT_MS` | `g++` compile timeout (ms) | `5000` |
+| `SANDBOX_EXEC_TIMEOUT_MS` | Default per-test execution timeout (ms, capped at `5000`) | `2000` |
+| `SANDBOX_MAX_CONCURRENCY` | Max concurrent sandbox jobs (increase only with more CPU/RAM) | `1` |
+| `DISABLE_EMBEDDED_SANDBOX` | Disable auto-starting sandbox inside `server.js` | `false` |
+| `ALLOW_CLOUD_FALLBACK` | Opt-in Wandbox fallback when `g++` is absent | `false` |
 
-The agent currently uses a fixed request-start interval in its rate limiter. This is intended to pace requests, not to replace provider-side quota enforcement.
+## Evaluation Benchmarks
 
-## Current Limitations
+`benchmarks/problems.json` contains **15 deterministic C++20 problems** with public + hidden test suites covering 64-bit integer overflow, off-by-one/bounds & `SIGSEGV` debugging, edge cases (`N=0`, `N=1`, negatives, duplicates), and `O(N)` / `O(N log N)` algorithmic problems.
 
-- Verification currently compares program output with a supplied expected output; it is not a comprehensive judge with hidden test suites.
-- A successful test run does not guarantee algorithmic correctness across all inputs.
-- The execution service requires additional hardening before it should accept untrusted code from public users. A separate process or container alone does not guarantee secure isolation.
-- The React frontend's development script needs correction before the complete frontend workflow can be considered ready.
-- The Go implementation and Docker configuration are included, but their production readiness and integration should be verified separately.
+Run the harness:
 
-## Security Considerations
+```bash
+# CI / smoke-check harness using deterministic mocked LLM + mock HTTP sandbox
+node scripts/run-eval.js --mock
 
-This project executes generated C++ code. **Do not expose the execution endpoint to the public internet in its current form.**
+# Live run against your configured LLM_MODEL and C++20 sandbox
+node scripts/run-eval.js --model gemini-2.5-flash
 
-Before production use, implement and test:
+# Partial run (first 5 problems)
+node scripts/run-eval.js --limit 5
+```
 
-- Strong execution isolation with a dedicated, restricted sandbox.
-- CPU, memory, process-count, and execution-time limits.
-- Restricted filesystem and network access.
-- Request authentication, validation, and rate limiting.
-- Safe temporary-file handling and cleanup.
-- Protection against abuse and resource exhaustion.
+Results are printed to stdout and written to `benchmarks/latest-results.json`.
 
-## Future Improvements
-
-- [ ] Add hidden and multi-case test suites.
-- [ ] Strengthen execution isolation and resource limits.
-- [ ] Add structured test-case generation and regression testing.
-- [ ] Improve the frontend's real-time execution and debugging experience.
-- [ ] Add automated tests and CI workflows.
-- [ ] Add observability, execution logs, and cost tracking.
-- [ ] Support configurable model providers and execution policies.
-
-## Contributing
-
-Contributions, bug reports, and suggestions are welcome. Open an issue to discuss a substantial change before submitting a pull request.
+| Model | Mode | Problems | Pass Rate (`pass@k`) | First-Try (`pass@1`) | Self-Healed | Avg Iter (Solved) | Latency Median / p95 |
+| ----- | ---- | -------- | -------------------- | -------------------- | ----------- | ----------------- | -------------------- |
+| `gemini-2.5-flash` | Live | 15 | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ |
+| `gemini-3.1-flash-lite-preview` | Live | 15 | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ | _Pending live run_ |
+| `mock-deterministic-eval` | Mock smoke-check | 15 | Verified via `node scripts/run-eval.js --mock` (not a live LLM score) | — | — | — | — |
 
 ## License
 
-No explicit repository license has been established in this README. Add a `LICENSE` file and update this section before distributing the project under an open-source license.
-
----
-
-**Built as an exploration of LLM agents, tool calling, iterative debugging, and C++ execution workflows.**
+Licensed under the [MIT License](LICENSE).
