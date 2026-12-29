@@ -5,7 +5,7 @@ import connectPgSimple from 'connect-pg-simple';
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runAgentLoop, resolveLlmConfig } from './agent.js';
+import { runAgentLoop, resolveLlmConfig, resolveAgentConfig } from './agent.js';
 import {
   createRun,
   saveRunEvent,
@@ -239,10 +239,13 @@ export function createApp(options = {}) {
       return res.status(400).json({ error: '"testSuite" must be an array of test cases.' });
     }
 
-    const maxIterationsCap = Math.min(
-      Math.max(Number.parseInt(process.env.MAX_ITERATIONS || '10', 10) || 10, 1),
-      10
-    );
+    let agentConfig;
+    try {
+      agentConfig = resolveAgentConfig();
+    } catch (configError) {
+      console.error('[Config Error]:', configError.message);
+      return res.status(500).json({ error: configError.message });
+    }
 
     // Configure strict SSE HTTP Headers
     res.setHeader('Content-Type', 'text/event-stream');
@@ -274,8 +277,9 @@ export function createApp(options = {}) {
       type: 'SYSTEM_READY',
       iteration: 0,
       message: 'Connected to Autonomous SWE Orchestrator. Initializing ReAct loop...',
-      model: process.env.LLM_MODEL || 'gpt-4o',
-      maxIterations: maxIterationsCap,
+      model: agentConfig.model,
+      fallbackModel: agentConfig.fallbackModel,
+      maxIterations: agentConfig.maxIterations,
     };
 
     sendSSE(res, 'SYSTEM_READY', readyEvent);
@@ -313,6 +317,10 @@ export function createApp(options = {}) {
           stdin,
           expectedOutput,
           timeLimitMs,
+          model: agentConfig.model,
+          fallbackModel: agentConfig.fallbackModel,
+          maxIterations: agentConfig.maxIterations,
+          requestGapMs: agentConfig.requestGapMs,
         }
       );
 
@@ -498,6 +506,7 @@ if (isServerMainModule) {
 
   try {
     const llmConfig = resolveLlmConfig();
+    resolveAgentConfig();
     if (llmConfig.isLocalOllama && !process.env.LLM_API_KEY?.trim()) {
       console.warn('ℹ️ [Config]: Using local Ollama endpoint without explicit LLM_API_KEY.');
     }

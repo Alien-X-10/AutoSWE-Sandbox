@@ -17,14 +17,102 @@ if (!fs.existsSync(TEMPLATE_REPO_DIR)) {
 // 1. Load environment variables
 dotenv.config();
 
-const MAX_ITERATIONS_HARD_CAP = 10;
-const parsedMaxIterations = Number.parseInt(process.env.MAX_ITERATIONS || '10', 10);
-const MAX_ITERATIONS =
-  Number.isFinite(parsedMaxIterations) && parsedMaxIterations > 0
-    ? Math.min(parsedMaxIterations, MAX_ITERATIONS_HARD_CAP)
-    : MAX_ITERATIONS_HARD_CAP;
+export const MAX_ITERATIONS_HARD_CAP = 10;
 const SANDBOX_API_URL = process.env.SANDBOX_API_URL || 'http://localhost:8080/api/v1/execute';
-const LLM_MODEL = process.env.LLM_MODEL || 'gpt-4o';
+const DEFAULT_RETRY_DELAY_MS = 35_000;
+
+function requireNonEmptyValue(rawValue, name) {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    throw new Error(
+      `Missing or blank ${name} environment variable. Set ${name} in your .env file before running the agent.`
+    );
+  }
+  return rawValue.trim();
+}
+
+function parseStrictInt(rawValue, name, { min = 0 } = {}) {
+  const requirement = min >= 1 ? `a positive integer (>= ${min})` : `a non-negative integer (>= ${min})`;
+  if (rawValue === undefined || rawValue === null) {
+    throw new Error(
+      `Missing ${name} environment variable. Set ${name} in your .env file to ${requirement}.`
+    );
+  }
+  const normalized = typeof rawValue === 'number' ? String(rawValue) : String(rawValue).trim();
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(
+      `Invalid ${name} value "${normalized}". ${name} must be ${requirement}.`
+    );
+  }
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed) || parsed < min) {
+    throw new Error(
+      `Invalid ${name} value "${normalized}". ${name} must be ${requirement}.`
+    );
+  }
+  return parsed;
+}
+
+export function formatRpmEstimate(requestGapMs) {
+  if (!Number.isFinite(requestGapMs) || requestGapMs <= 0) {
+    return 'unlimited RPM';
+  }
+  const rpm = Math.floor(60000 / requestGapMs);
+  return rpm >= 1 ? `~${rpm} RPM` : '<1 RPM';
+}
+
+export function shouldFallbackModel(err) {
+  if (!err) return false;
+  const status = Number(err.status ?? err.statusCode ?? err.response?.status);
+  if (status === 404 || status === 503 || status === 429) {
+    return true;
+  }
+  if (status === 400) {
+    const detail = [
+      err.message,
+      err.code,
+      err.type,
+      err.error?.message,
+      err.error?.code,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const mentionsModel = /\bmodel\b/.test(detail);
+    const modelUnavailable =
+      /(not found|not supported|unsupported|unavailable|does not exist|no longer available|deprecated|unknown model|invalid model)/.test(
+        detail
+      );
+    return mentionsModel && modelUnavailable;
+  }
+  return false;
+}
+
+export function resolveAgentConfig(env = process.env, overrides = {}) {
+  const model =
+    overrides.model !== undefined
+      ? requireNonEmptyValue(overrides.model, 'LLM_MODEL')
+      : requireNonEmptyValue(env?.LLM_MODEL, 'LLM_MODEL');
+
+  const fallbackModel =
+    overrides.fallbackModel !== undefined
+      ? overrides.fallbackModel === null
+        ? null
+        : requireNonEmptyValue(overrides.fallbackModel, 'LLM_FALLBACK_MODEL')
+      : requireNonEmptyValue(env?.LLM_FALLBACK_MODEL, 'LLM_FALLBACK_MODEL');
+
+  const rawMaxIterations =
+    overrides.maxIterations !== undefined
+      ? parseStrictInt(overrides.maxIterations, 'MAX_ITERATIONS', { min: 1 })
+      : parseStrictInt(env?.MAX_ITERATIONS, 'MAX_ITERATIONS', { min: 1 });
+  const maxIterations = Math.min(rawMaxIterations, MAX_ITERATIONS_HARD_CAP);
+
+  const requestGapMs =
+    overrides.requestGapMs !== undefined
+      ? parseStrictInt(overrides.requestGapMs, 'LLM_REQUEST_GAP_MS', { min: 0 })
+      : parseStrictInt(env?.LLM_REQUEST_GAP_MS, 'LLM_REQUEST_GAP_MS', { min: 0 });
+
+  return { model, fallbackModel, maxIterations, requestGapMs };
+}
 
 export function isLocalOllamaUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -39,14 +127,15 @@ export function isLocalOllamaUrl(rawUrl) {
 }
 
 export function resolveLlmConfig(env = process.env) {
-  const baseURL = (env.LLM_BASE_URL || 'https://api.openai.com/v1').trim();
-  const apiKey = (env.LLM_API_KEY || '').trim();
-  const model = (env.LLM_MODEL || 'gpt-4o').trim();
+  const baseURL = (env?.LLM_BASE_URL || 'https://api.openai.com/v1').trim();
+  const apiKey = (env?.LLM_API_KEY || '').trim();
   const localOllama = isLocalOllamaUrl(baseURL);
 
   if (!apiKey) {
     if (localOllama) {
-      return { baseURL, apiKey: 'ollama', model, isLocalOllama: true };
+      const model = requireNonEmptyValue(env?.LLM_MODEL, 'LLM_MODEL');
+      const fallbackModel = requireNonEmptyValue(env?.LLM_FALLBACK_MODEL, 'LLM_FALLBACK_MODEL');
+      return { baseURL, apiKey: 'ollama', model, fallbackModel, isLocalOllama: true };
     }
     throw new Error(
       'Missing LLM_API_KEY environment variable. Set LLM_API_KEY in your .env file before starting the server ' +
@@ -54,7 +143,9 @@ export function resolveLlmConfig(env = process.env) {
     );
   }
 
-  return { baseURL, apiKey, model, isLocalOllama: localOllama };
+  const model = requireNonEmptyValue(env?.LLM_MODEL, 'LLM_MODEL');
+  const fallbackModel = requireNonEmptyValue(env?.LLM_FALLBACK_MODEL, 'LLM_FALLBACK_MODEL');
+  return { baseURL, apiKey, model, fallbackModel, isLocalOllama: localOllama };
 }
 
 let cachedOpenAI = null;
@@ -75,12 +166,8 @@ export function getOpenAIClient(env = process.env) {
   return cachedOpenAI;
 }
 
-// Shared rate limiter (~4.8 requests/min default, safely under 5 RPM free-tier limit)
+// Shared rate limiter file paced by LLM_REQUEST_GAP_MS across primary and fallback models
 const LIMIT_FILE = path.join(os.tmpdir(), 'autoswe_ratelimit.txt');
-const DEFAULT_REQUEST_GAP_MS = (() => {
-  const parsed = Number.parseInt(process.env.LLM_REQUEST_GAP_MS || '12500', 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 12_500;
-})();
 
 const MAX_LOG_LEN = 4000;
 const MAX_HIDDEN_STDERR_LEN = 500;
@@ -371,71 +458,130 @@ async function chatCompletionWithRateLimit(params, onEvent, iteration = 0, optio
   const {
     signal,
     llmClient,
-    requestGapMs = DEFAULT_REQUEST_GAP_MS,
+    requestGapMs,
+    fallbackModel = null,
     disableRateLimit = false,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    env = process.env,
   } = options;
 
-  if (llmClient && disableRateLimit) {
-    throwIfAborted(signal);
-    return llmClient.chat.completions.create(params, signal ? { signal } : undefined);
-  }
+  const validatedGapMs = parseStrictInt(requestGapMs, 'LLM_REQUEST_GAP_MS', { min: 0 });
+  const rpmLabel = formatRpmEstimate(validatedGapMs);
 
-  const task = requestQueue.then(async () => {
-    throwIfAborted(signal);
-    if (!disableRateLimit && requestGapMs > 0) {
-      const lastTime = fs.existsSync(LIMIT_FILE) ? Number(fs.readFileSync(LIMIT_FILE, 'utf8')) : 0;
-      const waitMs = Math.max(0, requestGapMs - (Date.now() - lastTime));
-
-      if (waitMs > 0) {
-        const waitSec = (waitMs / 1000).toFixed(1);
-        console.log(`[Rate limiter] Waiting ${waitSec}s`);
-        onEvent?.({
-          schemaVersion: 2,
-          type: 'THOUGHT',
-          category: 'rate_limit',
-          iteration,
-          waitMs,
-          summary: `Rate limiter cooldown: waiting ${waitSec}s`,
-          content: `⏳ Rate limiter: cooling down ${waitSec}s...`,
-        });
-        await sleep(waitMs, signal);
-      }
-    }
-
-    const client = llmClient || getOpenAIClient();
-    for (let attempt = 1; attempt <= 3; attempt++) {
+  const sendQueuedAttempt = (targetModel) => {
+    const task = requestQueue.then(async () => {
       throwIfAborted(signal);
-      let attemptedRequest = false;
-      try {
-        console.log('[Rate limiter] Sending LLM request');
-        attemptedRequest = true;
-        return await client.chat.completions.create(params, signal ? { signal } : undefined);
-      } catch (err) {
-        if (signal?.aborted || err.name === 'AbortError') {
-          throw createAbortError();
-        }
-        if (err.status === 429 && attempt < 3) {
-          console.log('[Rate limiter] 429 hit! Cooling down 35s...');
+      if (!disableRateLimit && validatedGapMs > 0) {
+        const lastTime = fs.existsSync(LIMIT_FILE)
+          ? Number(fs.readFileSync(LIMIT_FILE, 'utf8'))
+          : 0;
+        const safeLastTime = Number.isFinite(lastTime) ? lastTime : 0;
+        const waitMs = Math.max(0, validatedGapMs - (Date.now() - safeLastTime));
+
+        if (waitMs > 0) {
+          const waitSec = (waitMs / 1000).toFixed(1);
+          console.log(`[Rate limiter] Waiting ${waitSec}s (gap ${validatedGapMs}ms, ${rpmLabel})`);
           onEvent?.({
             schemaVersion: 2,
             type: 'THOUGHT',
             category: 'rate_limit',
             iteration,
-            waitMs: 35000,
-            summary: `HTTP 429 rate limit hit (Attempt ${attempt}/3). Cooling down 35s...`,
-            content: `⏳ Rate limiter: HTTP 429 hit, cooling down 35.0s before retry #${attempt + 1}...`,
+            model: targetModel,
+            waitMs,
+            requestGapMs: validatedGapMs,
+            summary: `Rate limiter cooldown: waiting ${waitSec}s (${rpmLabel})`,
+            content: `⏳ Rate limiter: cooling down ${waitSec}s (${validatedGapMs}ms gap, ${rpmLabel})...`,
           });
-          await sleep(35_000, signal);
-        } else throw err;
+          await sleep(waitMs, signal);
+        }
+      }
+
+      const client = llmClient || getOpenAIClient(env);
+      let attemptedRequest = false;
+      try {
+        console.log(`[Rate limiter] Sending LLM request (${targetModel}, ${rpmLabel})`);
+        attemptedRequest = true;
+        return await client.chat.completions.create(
+          { ...params, model: targetModel },
+          signal ? { signal } : undefined
+        );
       } finally {
-        if (attemptedRequest && !disableRateLimit && requestGapMs > 0) {
+        if (attemptedRequest && !disableRateLimit && validatedGapMs > 0) {
           fs.writeFileSync(LIMIT_FILE, String(Date.now()));
         }
       }
+    });
+    requestQueue = task.catch(() => {});
+    return task;
+  };
+
+  const primaryModel = params.model;
+  const modelsToTry =
+    fallbackModel && fallbackModel !== primaryModel
+      ? [primaryModel, fallbackModel]
+      : [primaryModel];
+
+  for (let modelIdx = 0; modelIdx < modelsToTry.length; modelIdx += 1) {
+    const candidateModel = modelsToTry[modelIdx];
+    const canFallbackAfterThis = modelIdx < modelsToTry.length - 1;
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      throwIfAborted(signal);
+      try {
+        const response = await sendQueuedAttempt(candidateModel);
+        return { response, modelUsed: candidateModel };
+      } catch (err) {
+        if (signal?.aborted || err.name === 'AbortError') {
+          throw createAbortError();
+        }
+        const status = Number(err.status ?? err.statusCode ?? err.response?.status);
+        if (status === 429 && attempt < 3) {
+          const waitSec = (retryDelayMs / 1000).toFixed(1);
+          console.log(
+            `[Rate limiter] 429 hit on ${candidateModel}! Cooling down ${waitSec}s (attempt ${attempt}/3, ${rpmLabel})...`
+          );
+          onEvent?.({
+            schemaVersion: 2,
+            type: 'THOUGHT',
+            category: 'rate_limit',
+            iteration,
+            model: candidateModel,
+            waitMs: retryDelayMs,
+            requestGapMs: validatedGapMs,
+            summary: `HTTP 429 rate limit hit on ${candidateModel} (Attempt ${attempt}/3, ${rpmLabel}). Cooling down ${waitSec}s...`,
+            content: `⏳ Rate limiter: HTTP 429 hit on ${candidateModel}, cooling down ${waitSec}s before retry #${attempt + 1} (${rpmLabel})...`,
+          });
+          if (retryDelayMs > 0) {
+            await sleep(retryDelayMs, signal);
+          }
+          continue;
+        }
+
+        if (canFallbackAfterThis && shouldFallbackModel(err)) {
+          const nextModel = modelsToTry[modelIdx + 1];
+          const statusLabel =
+            Number.isFinite(status) && status > 0 ? `HTTP ${status}` : 'model error';
+          console.warn(
+            `[Model fallback] ${candidateModel} failed (${statusLabel}: ${err.message}). Switching to ${nextModel}.`
+          );
+          onEvent?.({
+            schemaVersion: 2,
+            type: 'THOUGHT',
+            category: 'model_fallback',
+            iteration,
+            fromModel: candidateModel,
+            toModel: nextModel,
+            statusCode: Number.isFinite(status) && status > 0 ? status : undefined,
+            summary: `Primary model ${candidateModel} unavailable (${statusLabel}); switching to fallback ${nextModel}.`,
+            content: `↪ Model fallback: ${candidateModel} failed (${statusLabel}: ${err.message}). Switching to ${nextModel} for the rest of this run.`,
+          });
+          break;
+        }
+
+        throw err;
+      }
     }
-  });
-  requestQueue = task.catch(() => {});
-  return task;
+  }
 }
 
 // 3. Define the System Prompt for the Autonomous C++ SWE Agent
@@ -655,16 +801,25 @@ export async function runAgentLoop(problemPrompt, onEvent = () => {}, options = 
     timeLimitMs = 2000,
     llmClient,
     sandboxUrl = SANDBOX_API_URL,
-    model = process.env.LLM_MODEL || LLM_MODEL,
+    model: requestedModel,
+    fallbackModel: requestedFallbackModel,
     maxIterations: requestedMaxIterations,
-    requestGapMs = DEFAULT_REQUEST_GAP_MS,
+    requestGapMs: requestedGapMs,
     disableRateLimit = false,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    env = process.env,
   } = options;
 
-  const effectiveMaxIterations =
-    Number.isFinite(requestedMaxIterations) && requestedMaxIterations > 0
-      ? Math.min(Math.floor(requestedMaxIterations), MAX_ITERATIONS_HARD_CAP)
-      : MAX_ITERATIONS;
+  const agentConfig = resolveAgentConfig(env, {
+    model: requestedModel,
+    fallbackModel: requestedFallbackModel,
+    maxIterations: requestedMaxIterations,
+    requestGapMs: requestedGapMs,
+  });
+  const effectiveMaxIterations = agentConfig.maxIterations;
+  let activeModel = agentConfig.model;
+  const fallbackModel = agentConfig.fallbackModel;
+  const rpmLabel = formatRpmEstimate(agentConfig.requestGapMs);
 
   const authoritativeSuite = normalizeTestSuite({
     testSuite,
@@ -685,27 +840,30 @@ export async function runAgentLoop(problemPrompt, onEvent = () => {}, options = 
   let lastSuiteSummary = null;
 
   console.log(`\n=============================================================`);
-  console.log(`🚀 Starting Autonomous SWE Agent | Model: ${model}`);
+  console.log(
+    `🚀 Starting Autonomous SWE Agent | Model: ${activeModel} | Fallback: ${fallbackModel || 'none'} | Gap: ${agentConfig.requestGapMs}ms (${rpmLabel}) | Max Iterations: ${effectiveMaxIterations}`
+  );
   console.log(`=============================================================\n`);
 
   try {
     while (iteration < effectiveMaxIterations) {
       throwIfAborted(signal);
       iteration++;
-      console.log(`\n--- [Iteration ${iteration}/${effectiveMaxIterations}] Requesting LLM Reasoning ---`);
+      console.log(`\n--- [Iteration ${iteration}/${effectiveMaxIterations}] Requesting LLM Reasoning (${activeModel}) ---`);
       onEvent({
         schemaVersion: 2,
         type: 'ITERATION_START',
         iteration,
         maxIterations: effectiveMaxIterations,
-        message: `Starting Iteration ${iteration} of ${effectiveMaxIterations}`,
+        model: activeModel,
+        message: `Starting Iteration ${iteration} of ${effectiveMaxIterations} (${activeModel})`,
       });
 
       let response;
       try {
-        response = await chatCompletionWithRateLimit(
+        const completionResult = await chatCompletionWithRateLimit(
           {
-            model,
+            model: activeModel,
             messages,
             tools,
             tool_choice: 'auto',
@@ -713,8 +871,18 @@ export async function runAgentLoop(problemPrompt, onEvent = () => {}, options = 
           },
           onEvent,
           iteration,
-          { signal, llmClient, requestGapMs, disableRateLimit }
+          {
+            signal,
+            llmClient,
+            requestGapMs: agentConfig.requestGapMs,
+            fallbackModel,
+            disableRateLimit,
+            retryDelayMs,
+            env,
+          }
         );
+        response = completionResult.response;
+        activeModel = completionResult.modelUsed;
       } catch (llmError) {
         if (llmError.name === 'AbortError' || signal?.aborted) {
           throw createAbortError();
@@ -1063,6 +1231,7 @@ const isAgentMainModule =
 if (isAgentMainModule) {
   try {
     resolveLlmConfig();
+    resolveAgentConfig();
   } catch (err) {
     console.error(`❌ [Startup Error]: ${err.message}`);
     process.exit(1);

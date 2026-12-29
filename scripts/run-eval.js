@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { runAgentLoop, resolveLlmConfig } from '../agent.js';
+import { runAgentLoop, resolveLlmConfig, resolveAgentConfig } from '../agent.js';
 import { createSandboxApp, startSandboxServer } from '../sandbox/sandbox-server.js';
 
 dotenv.config();
@@ -172,16 +172,29 @@ async function main() {
       ? rawProblems.slice(0, args.limit)
       : rawProblems;
 
-  const parsedMaxIter = Number.parseInt(process.env.MAX_ITERATIONS || '10', 10);
-  const maxIterations =
-    Number.isFinite(parsedMaxIter) && parsedMaxIter > 0 ? Math.min(parsedMaxIter, 10) : 10;
+  let model;
+  let fallbackModel;
+  let maxIterations;
+  let requestGapMs;
 
-  let model = args.model || process.env.LLM_MODEL || 'gpt-4o';
   if (args.mock) {
     model = args.model || 'mock-deterministic-eval';
+    fallbackModel = 'mock-deterministic-eval-fallback';
+    const mockConfig = resolveAgentConfig({
+      LLM_MODEL: model,
+      LLM_FALLBACK_MODEL: fallbackModel,
+      MAX_ITERATIONS: process.env.MAX_ITERATIONS ?? '10',
+      LLM_REQUEST_GAP_MS: '0',
+    });
+    maxIterations = mockConfig.maxIterations;
+    requestGapMs = mockConfig.requestGapMs;
   } else {
-    const config = resolveLlmConfig();
-    model = args.model || config.model;
+    const llmConfig = resolveLlmConfig();
+    const agentConfig = resolveAgentConfig(process.env, args.model ? { model: args.model } : {});
+    model = args.model || llmConfig.model;
+    fallbackModel = agentConfig.fallbackModel;
+    maxIterations = agentConfig.maxIterations;
+    requestGapMs = agentConfig.requestGapMs;
   }
 
   let localSandboxServer = null;
@@ -238,8 +251,10 @@ async function main() {
           testSuite: problem.test_cases,
           timeLimitMs: problem.time_limit_ms || 2000,
           model,
+          fallbackModel,
           sandboxUrl,
           maxIterations,
+          requestGapMs,
           ...(args.mock
             ? {
                 llmClient: createMockLlmForProblem(i),
