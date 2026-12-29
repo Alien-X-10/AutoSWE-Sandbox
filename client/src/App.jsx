@@ -4,6 +4,17 @@ import History from './History.jsx';
 import About from './assets/About';
 // import Auth from './Auth.jsx';
 import Auth from './Auth';
+import ThemeToggle from './ThemeToggle.jsx';
+
+const THEME_STORAGE_KEY = 'autoswe_theme';
+
+function readStoredTheme() {
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
 
 
 
@@ -204,6 +215,20 @@ export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [currentUser, setCurrentUser] = useState(null);
+  const [theme, setTheme] = useState(readStoredTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -723,12 +748,14 @@ export default function App() {
   };
 
   if (authChecking && currentPage !== '#about') {
-    return <div>Checking your session...</div>;
+    return <div className="auth-checking-screen">Checking your session...</div>;
   }
 
   if (!isAuthenticated && currentPage !== '#about') {
     return (
       <Auth
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onAuthSuccess={(user) => {
           setCurrentUser(user || null);
           setIsAuthenticated(true);
@@ -805,12 +832,7 @@ export default function App() {
             </div>
           )}
 
-          <button className="gear-btn" title="Settings">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-          </button>
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
           {/* <button
             className={`gold-run-btn ${running ? 'is-running' : ''}`}
             onClick={running ? stopAgent : startAgent}
@@ -946,19 +968,19 @@ export default function App() {
               <svg viewBox="0 0 260 210" preserveAspectRatio="none" className="wave-svg">
                 <defs>
                   <linearGradient id="ribbon1" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#FFE58F" stopOpacity="0.95" />
-                    <stop offset="50%" stopColor="#D89E2B" stopOpacity="0.65" />
-                    <stop offset="100%" stopColor="#5C3D06" stopOpacity="0.1" />
+                    <stop offset="0%" stopColor="#FFE58F" stopOpacity="0.95" className="wave-stop-1a" />
+                    <stop offset="50%" stopColor="#D89E2B" stopOpacity="0.65" className="wave-stop-1b" />
+                    <stop offset="100%" stopColor="#5C3D06" stopOpacity="0.1" className="wave-stop-1c" />
                   </linearGradient>
                   <linearGradient id="ribbon2" x1="0%" y1="30%" x2="100%" y2="90%">
-                    <stop offset="0%" stopColor="#F7C95C" stopOpacity="0.5" />
-                    <stop offset="60%" stopColor="#B87D14" stopOpacity="0.25" />
-                    <stop offset="100%" stopColor="#120E07" stopOpacity="0.0" />
+                    <stop offset="0%" stopColor="#F7C95C" stopOpacity="0.5" className="wave-stop-2a" />
+                    <stop offset="60%" stopColor="#B87D14" stopOpacity="0.25" className="wave-stop-2b" />
+                    <stop offset="100%" stopColor="#120E07" stopOpacity="0.0" className="wave-stop-2c" />
                   </linearGradient>
                   <linearGradient id="ribbonFill" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#E6A930" stopOpacity="0.28" />
-                    <stop offset="50%" stopColor="#8C5D0B" stopOpacity="0.12" />
-                    <stop offset="100%" stopColor="#0E0C08" stopOpacity="0" />
+                    <stop offset="0%" stopColor="#E6A930" stopOpacity="0.28" className="wave-stop-fill-a" />
+                    <stop offset="50%" stopColor="#8C5D0B" stopOpacity="0.12" className="wave-stop-fill-b" />
+                    <stop offset="100%" stopColor="#0E0C08" stopOpacity="0" className="wave-stop-fill-c" />
                   </linearGradient>
                 </defs>
 
@@ -982,12 +1004,12 @@ export default function App() {
                 <path d="M-15,140 C25,144 65,180 135,196 C180,206 215,210 255,216" fill="none" stroke="url(#ribbon2)" strokeWidth="1" />
 
                 {/* Golden sparkle particles */}
-                <circle cx="42" cy="118" r="1.3" fill="#FFE082" opacity="0.8" />
-                <circle cx="88" cy="146" r="1.6" fill="#FFE082" opacity="0.9" />
-                <circle cx="124" cy="134" r="1.1" fill="#F6C453" opacity="0.7" />
-                <circle cx="164" cy="172" r="1.5" fill="#FFE082" opacity="0.85" />
-                <circle cx="65" cy="168" r="1.2" fill="#F6C453" opacity="0.6" />
-                <circle cx="198" cy="186" r="1.4" fill="#FFE082" opacity="0.75" />
+                <circle cx="42" cy="118" r="1.3" fill="#FFE082" opacity="0.8" className="wave-sparkle" />
+                <circle cx="88" cy="146" r="1.6" fill="#FFE082" opacity="0.9" className="wave-sparkle" />
+                <circle cx="124" cy="134" r="1.1" fill="#F6C453" opacity="0.7" className="wave-sparkle" />
+                <circle cx="164" cy="172" r="1.5" fill="#FFE082" opacity="0.85" className="wave-sparkle" />
+                <circle cx="65" cy="168" r="1.2" fill="#F6C453" opacity="0.6" className="wave-sparkle" />
+                <circle cx="198" cy="186" r="1.4" fill="#FFE082" opacity="0.75" className="wave-sparkle" />
               </svg>
             </div>
           </aside>
@@ -1087,7 +1109,7 @@ export default function App() {
                 /* Tab 2 Content: Live Agent Trace */
                 <div className="trace-scroll">
                   {traceItems.length === 0 && (
-                    <div style={{ color: '#7c7569', fontSize: '13px', textAlign: 'center', marginTop: '60px' }}>
+                    <div className="empty-pane-msg empty-pane-trace">
                       Click "Run Agent ▶" to stream live ReAct telemetry...
                     </div>
                   )}
@@ -1096,29 +1118,14 @@ export default function App() {
                       return (
                         <div
                           key={idx}
-                          className="trace-completed-banner"
-                          style={
-                            item.failed
-                              ? { borderColor: '#78352d', background: 'rgba(43, 21, 18, 0.65)' }
-                              : undefined
-                          }
+                          className={`trace-completed-banner ${item.failed ? 'is-failed' : ''}`}
                         >
-                          <div
-                            className="completed-check"
-                            style={
-                              item.failed
-                                ? { background: '#ff8378', color: '#1a0b09' }
-                                : undefined
-                            }
-                          >
+                          <div className="completed-check">
                             {item.failed ? '✕' : '✔'}
                           </div>
                           <span className="trace-time">{item.timestamp}</span>
                           <div className="completed-text">
-                            <div
-                              className="completed-title"
-                              style={item.failed ? { color: '#ff8378' } : undefined}
-                            >
+                            <div className="completed-title">
                               {item.title}
                             </div>
                             <div className="completed-sub">{item.detail}</div>
@@ -1237,7 +1244,7 @@ export default function App() {
 
               <div className="code-viewport">
                 {!generatedCode ? (
-                  <div style={{ color: '#7c7569', fontSize: '13px', textAlign: 'center', marginTop: '60px' }}>
+                  <div className="empty-pane-msg empty-pane-code">
                     Waiting for Gemini to generate or patch C++20 code...
                   </div>
                 ) : (
@@ -1372,7 +1379,7 @@ export default function App() {
 
               <div className="terminal-console">
                 {!sandboxSummary ? (
-                  <div style={{ color: '#7c7569', fontSize: '13px', textAlign: 'center', marginTop: '45px' }}>
+                  <div className="empty-pane-msg empty-pane-results">
                     Docker C++20 sandbox output will appear here after compilation...
                   </div>
                 ) : activeTab === 'terminal' ? (

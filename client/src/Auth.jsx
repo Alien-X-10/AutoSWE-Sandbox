@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react';
 import './Auth.css';
+import ThemeToggle from './ThemeToggle.jsx';
 
-export default function Auth({ onAuthSuccess, onNavigateAbout }) {
+export default function Auth({ onAuthSuccess, onNavigateAbout, theme = 'dark', onToggleTheme }) {
   const [mode, setMode] = useState('signin'); // 'signin' | 'register'
   const [fullName, setFullName] = useState('');
   const [identifier, setIdentifier] = useState('');
@@ -209,6 +210,7 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
 
         <div className="auth-topbar-right">
           <span className="auth-version-tag">v1.0.4 Demo</span>
+          {onToggleTheme && <ThemeToggle theme={theme} onToggle={onToggleTheme} />}
           <a
             href="#about"
             className="auth-help-link"
@@ -358,10 +360,11 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
                   fill="#17120a"
                   stroke="#b98b39"
                   strokeWidth="1.4"
+                  className="auth-diag-box"
                 />
                 <ellipse cx="48" cy="74" rx="22" ry="6" fill="rgba(235, 182, 70, 0.25)" />
                 {/* Brain Icon */}
-                <g transform="translate(26, 26)" stroke="#f0c365" strokeWidth="1.7" fill="none" strokeLinecap="round">
+                <g transform="translate(26, 26)" stroke="#f0c365" strokeWidth="1.7" fill="none" strokeLinecap="round" className="auth-diag-stroke">
                   <path d="M21 6C18.5 3.5 14 4 12.5 7C9.5 6.5 6.5 8.8 6.5 12C4 13.5 3.8 17.5 6 19.8C5.5 23 8 26 11.5 26H21V6Z" />
                   <path d="M21 6C23.5 3.5 28 4 29.5 7C32.5 6.5 35.5 8.8 35.5 12C38 13.5 38.2 17.5 36 19.8C36.5 23 34 26 30.5 26H21" />
                   <path d="M12 12C14.5 12 16 14 16 16.5" />
@@ -395,13 +398,14 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
                   fill="#17120a"
                   stroke="#b98b39"
                   strokeWidth="1.4"
+                  className="auth-diag-box"
                 />
                 {/* 4-Node Circular Orchestrator Icon */}
                 <circle cx="193" cy="111" r="18" stroke="#d9a544" strokeWidth="1.5" fill="none" />
-                <circle cx="193" cy="93" r="4.5" fill="#f3c86a" />
-                <circle cx="193" cy="129" r="4.5" fill="#f3c86a" />
-                <circle cx="175" cy="111" r="4.5" fill="#f3c86a" />
-                <rect x="206" y="106" width="10" height="10" rx="2.5" fill="#f3c86a" />
+                <circle cx="193" cy="93" r="4.5" fill="#f3c86a" className="auth-diag-accent" />
+                <circle cx="193" cy="129" r="4.5" fill="#f3c86a" className="auth-diag-accent" />
+                <circle cx="175" cy="111" r="4.5" fill="#f3c86a" className="auth-diag-accent" />
+                <rect x="206" y="106" width="10" height="10" rx="2.5" fill="#f3c86a" className="auth-diag-accent" />
               </g>
 
               {/* Curved Arrow: Orchestrator -> Docker */}
@@ -424,6 +428,7 @@ export default function Auth({ onAuthSuccess, onNavigateAbout }) {
                   fill="#17120a"
                   stroke="#c7963f"
                   strokeWidth="1.5"
+                  className="auth-diag-box"
                 />
                 <ellipse cx="350" cy="77" rx="30" ry="7" fill="rgba(235, 182, 70, 0.28)" />
                 {/* Docker Whale & Containers Icon */}

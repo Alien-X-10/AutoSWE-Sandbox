@@ -237,16 +237,16 @@ export default function About({ onNavigateWorkspace }) {
             >
               <defs>
                 <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#f9dc8c" />
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#f9dc8c" className="marker-gold" />
                 </marker>
                 <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#c792ea" />
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#c792ea" className="marker-purple" />
                 </marker>
                 <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149" />
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#f85149" className="marker-red" />
                 </marker>
                 <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#25d366" />
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#25d366" className="marker-green" />
                 </marker>
               </defs>
 
@@ -297,7 +297,7 @@ export default function About({ onNavigateWorkspace }) {
                 className={`svg-flow-line red-line ${activeStep === 4 || activeStep === 5 ? 'line-pulse' : ''}`}
                 markerEnd="url(#arrowRed)"
               />
-              <rect x="535" y="182" width="310" height="34" rx="6" fill="#140c0c" stroke="#f85149" strokeWidth="1" />
+              <rect x="535" y="182" width="310" height="34" rx="6" fill="#140c0c" stroke="#f85149" strokeWidth="1" className="svg-label-box-fail" />
               <text x="690" y="197" className="svg-edge-label red-text">
                 ❌ 4 &amp; 5. FAIL (Overflow / Segfault / Compile Error)
               </text>
@@ -312,7 +312,7 @@ export default function About({ onNavigateWorkspace }) {
                 className={`svg-flow-line green-line ${activeStep === 6 ? 'line-pulse' : ''}`}
                 markerEnd="url(#arrowGreen)"
               />
-              <rect x="330" y="259" width="420" height="34" rx="6" fill="#0a170e" stroke="#25d366" strokeWidth="1" />
+              <rect x="330" y="259" width="420" height="34" rx="6" fill="#0a170e" stroke="#25d366" strokeWidth="1" className="svg-label-box-pass" />
               <text x="540" y="274" className="svg-edge-label green-text">
                 ✔ 6. PASS (ACCEPTED) ──► Live SSE Stream to Browser (:5173)
               </text>
@@ -402,8 +402,7 @@ export default function About({ onNavigateWorkspace }) {
                   <div className="flow-meta-top">
                     <span className="flow-stage-label">{item.stage}</span>
                     <span
-                      className="flow-event-badge"
-                      style={{ color: item.color, borderColor: item.color }}
+                      className={`flow-event-badge flow-badge-${item.id}`}
                     >
                       {item.eventTag}
                     </span>

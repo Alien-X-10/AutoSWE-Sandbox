@@ -724,10 +724,7 @@ export default function History({ currentUser = null }) {
                         <p className="trace-text">
                             Run stream completed — Final Status:{' '}
                             <strong
-                                style={{
-                                    color: p.success ? '#45d483' : '#ff8378',
-                                    textTransform: 'uppercase',
-                                }}
+                                className={`stream-status-text ${p.success ? 'is-pass' : 'is-fail'}`}
                             >
                                 {p.status || (p.success ? 'passed' : 'failed')}
                             </strong>{' '}
