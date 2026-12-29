@@ -89,41 +89,75 @@ const PRESETS = [
     subtitle: '',
     prompt: '',
     stdin: '',
-    expected: ''
+    expected: '',
+    testSuite: null
   },
   {
     id: 'repo',
     title: 'Fix Repo Bug',
     subtitle: '(.cpp)',
-    prompt: 'Use list_files and read_file to inspect ./repo/discount.cpp. Fix the discount bug on disk using write_file, then verify with execute_cpp_code.',
+    prompt: 'Use list_files and read_file to inspect ./repo/discount.cpp. Fix the discount bug (price - discount) on disk using write_file, then verify with execute_cpp_code.',
     stdin: '100 20',
-    expected: '80'
+    expected: '80',
+    testSuite: [
+      { id: 'pub-1', name: 'Standard discount', stdin: '100 20\n', expected_output: '80', hidden: false },
+      { id: 'hid-1', name: 'Zero discount', stdin: '500 0\n', expected_output: '500', hidden: true },
+      { id: 'hid-2', name: 'Full discount', stdin: '75 75\n', expected_output: '0', hidden: true },
+      { id: 'hid-3', name: 'Larger values', stdin: '10000 3750\n', expected_output: '6250', hidden: true }
+    ]
   },
   {
     id: 'overflow',
     title: 'Integer Overflow',
-    subtitle: '(Self-Host)',
-    prompt: 'Fix the 32-bit integer overflow bug in maximum subarray calculation by upgrading accumulators to 64-bit long long and verify with execute_cpp_code.',
+    subtitle: '(64-bit)',
+    prompt: 'Write or fix the maximum contiguous subarray sum (Kadane\'s algorithm) using 64-bit long long accumulators. Input: N (1 <= N <= 10^5), followed by N integers in [-10^9, 10^9] (arrays may be all negative). Verify with execute_cpp_code.',
     stdin: '5\n-2 1000000000 -3 1000000000 -1',
-    expected: '1999999997'
+    expected: '1999999997',
+    testSuite: [
+      { id: 'pub-1', name: 'Mixed large values', stdin: '5\n-2 1000000000 -3 1000000000 -1\n', expected_output: '1999999997', hidden: false },
+      { id: 'hid-1', name: 'All negative', stdin: '4\n-5 -2 -9 -3\n', expected_output: '-2', hidden: true },
+      { id: 'hid-2', name: '64-bit sum > INT_MAX', stdin: '3\n2000000000 2000000000 2000000000\n', expected_output: '6000000000', hidden: true },
+      { id: 'hid-3', name: 'Single negative element', stdin: '1\n-1000000000\n', expected_output: '-1000000000', hidden: true }
+    ]
   },
   {
     id: 'segfault',
     title: 'Segfault / Bounds',
-    subtitle: '(Self-Host)',
-    prompt: 'Diagnose the out-of-bounds vector access causing SIGSEGV (Exit Code 139), patch the loop boundary, and verify inside the C++20 sandbox.',
+    subtitle: '(Edge Cases)',
+    prompt: 'Write a safe C++20 program that reads N (0 <= N <= 10^5), followed by N integers (if N > 0), and prints their sum as a 64-bit integer without out-of-bounds access or SIGSEGV (Exit Code 139). Verify inside the C++20 sandbox.',
     stdin: '3\n10 20 30',
-    expected: '60'
+    expected: '60',
+    testSuite: [
+      { id: 'pub-1', name: 'Basic array', stdin: '3\n10 20 30\n', expected_output: '60', hidden: false },
+      { id: 'hid-1', name: 'Empty array (N=0)', stdin: '0\n', expected_output: '0', hidden: true },
+      { id: 'hid-2', name: 'Single element (N=1)', stdin: '1\n42\n', expected_output: '42', hidden: true },
+      { id: 'hid-3', name: 'Large 64-bit sum', stdin: '4\n1000000000 1000000000 1000000000 1000000000\n', expected_output: '4000000000', hidden: true }
+    ]
   },
   {
     id: 'kadane',
     title: "Kadane's Algorithm",
-    subtitle: '(Basic)',
-    prompt: 'Write a C++20 program that reads N integers, and prints the maximum contiguous subarray sum.',
+    subtitle: '(Suite)',
+    prompt: 'Write a C++20 program that reads N (1 <= N <= 10^5) followed by N integers in [-10^9, 10^9], and prints the maximum contiguous subarray sum using 64-bit integers (must handle all-negative arrays and single-element inputs).',
     stdin: '5\n1 2 -3 4 5',
-    expected: '9'
+    expected: '9',
+    testSuite: [
+      { id: 'pub-1', name: 'Sample 1', stdin: '5\n1 2 -3 4 5\n', expected_output: '9', hidden: false },
+      { id: 'pub-2', name: 'Sample 2', stdin: '5\n-2 1 -3 4 -1\n', expected_output: '4', hidden: false },
+      { id: 'hid-1', name: 'All negative', stdin: '4\n-8 -3 -6 -2\n', expected_output: '-2', hidden: true },
+      { id: 'hid-2', name: 'Single element', stdin: '1\n-7\n', expected_output: '-7', hidden: true },
+      { id: 'hid-3', name: '64-bit overflow', stdin: '3\n1500000000 1500000000 -5\n', expected_output: '3000000000', hidden: true }
+    ]
   }
 ];
+
+function formatSuiteBadge(suiteSummary) {
+  if (!suiteSummary || !suiteSummary.totalCount) return '';
+  const { passedCount = 0, totalCount = 0, hiddenPassed = 0, hiddenTotal = 0 } = suiteSummary;
+  const hiddenFailed = Math.max(0, hiddenTotal - hiddenPassed);
+  const base = `${passedCount} / ${totalCount} tests passed`;
+  return hiddenFailed > 0 ? `${base} · ${hiddenFailed} hidden failed` : base;
+}
 
 
 // Syntax Highlighter matching the exact colors of the reference screenshot
@@ -225,6 +259,7 @@ export default function App() {
   const [description, setDescription] = useState(PRESETS[0].prompt);
   const [stdinInput, setStdinInput] = useState(PRESETS[0].stdin);
   const [expectedOutput, setExpectedOutput] = useState(PRESETS[0].expected);
+  const [activeTestSuite, setActiveTestSuite] = useState(PRESETS[0].testSuite);
   const [running, setRunning] = useState(false);
   const [traceItems, setTraceItems] = useState([]);
   const [generatedCode, setGeneratedCode] = useState('');
@@ -400,18 +435,23 @@ export default function App() {
     setDescription(preset.prompt ?? '');
     setStdinInput(preset.stdin ?? '');
     setExpectedOutput(preset.expected ?? '');
+    setActiveTestSuite(preset.testSuite ?? null);
     setMidTab('spec'); // <-- Switches back to Problem Specification when picking a preset
   };
 
   const clearWorkspace = () => {
+    setActivePreset('custom');
     setDescription('');
     setStdinInput('');
     setExpectedOutput('');
+    setActiveTestSuite(null);
     setTraceItems([]);
     setGeneratedCode('');
     setCodeVersions({});
     setViewingIteration(null);
     setShowDiff(false);
+    setSandboxSummary(null);
+    setRawOutput(null);
   };
 
   const handleFileUpload = (e) => {
@@ -506,28 +546,39 @@ export default function App() {
       } else if (data.type === 'SANDBOX_RESULT') {
         const r = data.result || {};
         const passed = Boolean(r.passed);
-        setRawOutput(r);
+        const suiteInfo = data.suiteSummary || null;
+        const suiteBadgeText = formatSuiteBadge(suiteInfo);
+        const testResults = Array.isArray(data.testResults) ? data.testResults : [];
+        const io = data.io || {};
+        const hiddenFailure = Boolean(io.hiddenFailure);
+        const compileMs = data.sandboxMeta?.compileTimeMs ?? r.compile_time_ms ?? 0;
+
+        setRawOutput(data.testResults ? { ...r, suiteSummary: suiteInfo, results: testResults } : r);
         setSandboxSummary({
           passed,
           statusText: passed
-            ? 'Output matches expected result.'
+            ? 'All verification tests passed.'
             : `Status: ${r.status || 'FAILED'}`,
-          compileTime: '0.18s',
-          runTime: `${((r.execution_time_ms || 10) / 1000).toFixed(2)}s`,
-          memory: '3.2 MB',
-          stdin: stdinInput,
-          expected: expectedOutput,
-          actual: (r.stdout || '').trim(),
-          stderr: r.stderr || ''
+          suiteSummary: suiteInfo,
+          suiteBadgeText,
+          testResults,
+          hiddenFailure,
+          compileTime: compileMs > 0 ? `${(compileMs / 1000).toFixed(2)}s` : '—',
+          runTime: `${((r.execution_time_ms || 0) / 1000).toFixed(2)}s`,
+          memory: `${Math.round((data.sandboxMeta?.memoryLimitKb || 262144) / 1024)} MB`,
+          stdin: hiddenFailure ? '' : (io.stdin ?? stdinInput),
+          expected: hiddenFailure ? '' : (io.expectedOutput ?? expectedOutput),
+          actual: hiddenFailure ? '' : (io.actualOutput ?? (r.stdout || '').trim()),
+          stderr: io.stderr ?? r.stderr ?? ''
         });
         setTraceItems((prev) => [
           ...prev,
           {
             timestamp: now,
-            title: `Executed test case (${r.status || 'ACCEPTED'})`,
+            title: `Executed test suite (${r.status || 'ACCEPTED'})`,
             detail: passed
-              ? `Ran in ${r.execution_time_ms || 0}ms. Output matches expected result.`
-              : `Sandbox reported ${r.status || 'error'}. Self-healing...`,
+              ? `${suiteBadgeText || 'Output matches expected result.'} (${r.execution_time_ms || 0}ms)`
+              : `${suiteBadgeText ? `${suiteBadgeText} — ` : ''}Sandbox reported ${r.status || 'error'}. Self-healing...`,
             done: false
           },
           ...(passed && !prev.some((item) => item.done)
@@ -535,7 +586,7 @@ export default function App() {
               {
                 timestamp: now,
                 title: 'Task completed',
-                detail: 'Solution passed all test cases.',
+                detail: suiteBadgeText || 'Solution passed all test cases.',
                 done: true
               }
             ]
@@ -619,7 +670,8 @@ export default function App() {
           prompt: fullPrompt,
           problemPrompt: fullPrompt,
           stdin: stdinInput,
-          expectedOutput: expectedOutput
+          expectedOutput: expectedOutput,
+          ...(activeTestSuite ? { testSuite: activeTestSuite } : {})
         }),
         signal: controller.signal
       });
@@ -994,7 +1046,10 @@ export default function App() {
                   <textarea
                     className="gold-input stdin-box"
                     value={stdinInput}
-                    onChange={(e) => setStdinInput(e.target.value)}
+                    onChange={(e) => {
+                      setStdinInput(e.target.value);
+                      setActiveTestSuite(null);
+                    }}
                     placeholder="Standard input test payload..."
                   />
 
@@ -1003,9 +1058,18 @@ export default function App() {
                     type="text"
                     className="gold-input expected-box"
                     value={expectedOutput}
-                    onChange={(e) => setExpectedOutput(e.target.value)}
+                    onChange={(e) => {
+                      setExpectedOutput(e.target.value);
+                      setActiveTestSuite(null);
+                    }}
                     placeholder="Expected stdout result..."
                   />
+                  {activeTestSuite && (
+                    <div className="suite-hint-line">
+                      Includes {activeTestSuite.filter((t) => !t.hidden).length} public +{' '}
+                      {activeTestSuite.filter((t) => t.hidden).length} hidden verification tests.
+                    </div>
+                  )}
 
                   <div className="spec-actions">
                     <button
@@ -1261,6 +1325,11 @@ export default function App() {
                         {sandboxSummary.passed ? 'Passed' : 'Failed'}
                       </div>
                       <div className="verdict-sub">{sandboxSummary.statusText}</div>
+                      {sandboxSummary.suiteBadgeText && (
+                        <div className={`suite-pass-badge ${sandboxSummary.passed ? 'pass' : 'fail'}`}>
+                          {sandboxSummary.suiteBadgeText}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1316,19 +1385,40 @@ export default function App() {
                     )}
 
                     <div className="cmd-line mt-12">$ ./solution &lt; input.txt</div>
-                    <div className="stdin-label">stdin:</div>
-                    <pre className="stdin-block">{sandboxSummary?.stdin}</pre>
+                    {sandboxSummary?.testResults?.length > 1 && (
+                      <div className="suite-chip-row">
+                        {sandboxSummary.testResults.map((tc) => (
+                          <span
+                            key={tc.id}
+                            className={`suite-case-chip ${tc.passed ? 'pass' : 'fail'}`}
+                            title={tc.hidden ? 'Hidden test case (I/O redacted)' : tc.name}
+                          >
+                            {tc.passed ? '✔' : '✕'} {tc.hidden ? `${tc.id} (hidden)` : (tc.name || tc.id)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {sandboxSummary?.hiddenFailure ? (
+                      <div className="hidden-case-notice">
+                        Representative failure occurred on a hidden test case. Inputs, expected outputs, and stdout are withheld.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="stdin-label">stdin:</div>
+                        <pre className="stdin-block">{sandboxSummary?.stdin}</pre>
 
-                    <div className="output-comparison">
-                      <div className="out-col">
-                        <div className="out-green-label">expected output:</div>
-                        <div className="out-val">{sandboxSummary?.expected}</div>
-                      </div>
-                      <div className="out-col">
-                        <div className="out-green-label">actual output:</div>
-                        <div className="out-val">{sandboxSummary?.actual}</div>
-                      </div>
-                    </div>
+                        <div className="output-comparison">
+                          <div className="out-col">
+                            <div className="out-green-label">expected output:</div>
+                            <div className="out-val">{sandboxSummary?.expected}</div>
+                          </div>
+                          <div className="out-col">
+                            <div className="out-green-label">actual output:</div>
+                            <div className="out-val">{sandboxSummary?.actual}</div>
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </>
                 ) : (
                   <pre className="raw-data-pre">{JSON.stringify(rawOutput, null, 2)}</pre>

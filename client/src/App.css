@@ -1577,3 +1577,69 @@ html, body, #root {
     min-height: 120px;
   }
 }
+
+/* ================= MULTI-CASE SUITE BADGE & CHIPS ================= */
+.suite-hint-line {
+  font-size: 11.5px;
+  color: var(--gold-light);
+  opacity: 0.85;
+}
+
+.suite-pass-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+.suite-pass-badge.pass {
+  background: rgba(37, 211, 102, 0.14);
+  border: 1px solid rgba(37, 211, 102, 0.45);
+  color: #45d483;
+}
+
+.suite-pass-badge.fail {
+  background: rgba(248, 81, 73, 0.14);
+  border: 1px solid rgba(248, 81, 73, 0.45);
+  color: #ff8378;
+}
+
+.suite-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.suite-case-chip {
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+.suite-case-chip.pass {
+  background: rgba(16, 41, 29, 0.75);
+  border: 1px solid #176b45;
+  color: #45d483;
+}
+
+.suite-case-chip.fail {
+  background: rgba(43, 21, 18, 0.75);
+  border: 1px solid #78352d;
+  color: #ff8378;
+}
+
+.hidden-case-notice {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(226, 180, 83, 0.08);
+  border: 1px solid rgba(226, 180, 83, 0.3);
+  color: var(--gold-light);
+  font-size: 12px;
+}

@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { fileURLToPath } from 'node:url';
 
 const TEMPLATE_REPO_DIR = path.resolve('./repo');
 if (!fs.existsSync(TEMPLATE_REPO_DIR)) {
@@ -25,16 +26,64 @@ const MAX_ITERATIONS =
 const SANDBOX_API_URL = process.env.SANDBOX_API_URL || 'http://localhost:8080/api/v1/execute';
 const LLM_MODEL = process.env.LLM_MODEL || 'gpt-4o';
 
-// 2. Initialize OpenAI Client
-const openai = new OpenAI({
-  baseURL: process.env.LLM_BASE_URL || 'https://api.openai.com/v1',
-  apiKey: process.env.LLM_API_KEY || 'ollama',
-  maxRetries: 0,
-});
+export function isLocalOllamaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const hostname = parsed.hostname.toLowerCase();
+    return hostname === 'localhost' || hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
 
-// Shared 12.5s Rate Limiter (~4.8 requests/min max, safely under 5 RPM limit)
+export function resolveLlmConfig(env = process.env) {
+  const baseURL = (env.LLM_BASE_URL || 'https://api.openai.com/v1').trim();
+  const apiKey = (env.LLM_API_KEY || '').trim();
+  const model = (env.LLM_MODEL || 'gpt-4o').trim();
+  const localOllama = isLocalOllamaUrl(baseURL);
+
+  if (!apiKey) {
+    if (localOllama) {
+      return { baseURL, apiKey: 'ollama', model, isLocalOllama: true };
+    }
+    throw new Error(
+      'Missing LLM_API_KEY environment variable. Set LLM_API_KEY in your .env file before starting the server ' +
+      '(for local Ollama, set LLM_BASE_URL to http://localhost:11434/v1 or http://127.0.0.1:11434/v1 and LLM_API_KEY=ollama).'
+    );
+  }
+
+  return { baseURL, apiKey, model, isLocalOllama: localOllama };
+}
+
+let cachedOpenAI = null;
+let cachedOpenAIKey = '';
+
+// 2. Lazily initialize OpenAI Client so tests using injected mocks don't require live API keys
+export function getOpenAIClient(env = process.env) {
+  const config = resolveLlmConfig(env);
+  const cacheSignature = `${config.baseURL}::${config.apiKey}`;
+  if (!cachedOpenAI || cachedOpenAIKey !== cacheSignature) {
+    cachedOpenAI = new OpenAI({
+      baseURL: config.baseURL,
+      apiKey: config.apiKey,
+      maxRetries: 0,
+    });
+    cachedOpenAIKey = cacheSignature;
+  }
+  return cachedOpenAI;
+}
+
+// Shared rate limiter (~4.8 requests/min default, safely under 5 RPM free-tier limit)
 const LIMIT_FILE = path.join(os.tmpdir(), 'autoswe_ratelimit.txt');
-const REQUEST_GAP_MS = 12_500; // Max ~4.8 requests/min (< 5 RPM limit)
+const DEFAULT_REQUEST_GAP_MS = (() => {
+  const parsed = Number.parseInt(process.env.LLM_REQUEST_GAP_MS || '12500', 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 12_500;
+})();
+
+const MAX_LOG_LEN = 4000;
+const MAX_HIDDEN_STDERR_LEN = 500;
 
 function createAbortError(message = 'Agent execution aborted.') {
   const err = new Error(message);
@@ -105,34 +154,262 @@ function summarizeReasoning(rawText = '') {
   return firstLines.length > 260 ? `${firstLines.slice(0, 257)}...` : firstLines;
 }
 
-async function chatCompletionWithRateLimit(params, onEvent, iteration = 0, signal) {
-  const task = requestQueue.then(async () => {
-    throwIfAborted(signal);
-    const lastTime = fs.existsSync(LIMIT_FILE) ? Number(fs.readFileSync(LIMIT_FILE, 'utf8')) : 0;
-    const waitMs = Math.max(0, REQUEST_GAP_MS - (Date.now() - lastTime));
+export function normalizeTestSuite({
+  testSuite,
+  test_cases,
+  stdin,
+  expectedOutput,
+  expected_output,
+} = {}) {
+  const rawSuite = Array.isArray(testSuite)
+    ? testSuite
+    : Array.isArray(test_cases)
+      ? test_cases
+      : null;
 
-    if (waitMs > 0) {
-      const waitSec = (waitMs / 1000).toFixed(1);
-      console.log(`[Rate limiter] Waiting ${waitSec}s`);
-      onEvent?.({
-        schemaVersion: 2,
-        type: 'THOUGHT',
-        category: 'rate_limit',
-        iteration,
-        waitMs,
-        summary: `Rate limiter cooldown: waiting ${waitSec}s (5 RPM guard)`,
-        content: `⏳ Rate limiter: cooling down ${waitSec}s (staying under 5 RPM)...`
-      });
-      await sleep(waitMs, signal);
+  if (rawSuite && rawSuite.length > 0) {
+    return rawSuite.map((tc, index) => {
+      const hidden = Boolean(tc?.hidden);
+      const id =
+        typeof tc?.id === 'string' && tc.id.trim()
+          ? tc.id.trim()
+          : `case-${index + 1}`;
+      const name =
+        typeof tc?.name === 'string' && tc.name.trim()
+          ? tc.name.trim()
+          : hidden
+            ? `Hidden Test ${index + 1}`
+            : `Test ${index + 1}`;
+      return {
+        id,
+        name,
+        hidden,
+        stdin: String(tc?.stdin ?? ''),
+        expected_output: String(tc?.expected_output ?? tc?.expectedOutput ?? ''),
+      };
+    });
+  }
+
+  const singleExpected = expectedOutput ?? expected_output;
+  if (singleExpected !== undefined && singleExpected !== null && String(singleExpected).trim() !== '') {
+    return [
+      {
+        id: 'case-1',
+        name: 'Provided Test',
+        hidden: false,
+        stdin: String(stdin ?? ''),
+        expected_output: String(singleExpected),
+      },
+    ];
+  }
+
+  return null;
+}
+
+function sanitizeHiddenStderr(rawStderr, testCase) {
+  let cleaned = String(rawStderr || '');
+  if (!cleaned) return '';
+
+  // Strip any accidental occurrence of hidden input or expected output tokens
+  const secrets = [testCase?.stdin, testCase?.expected_output]
+    .map((val) => String(val ?? '').trim())
+    .filter((val) => val.length >= 2);
+
+  for (const secret of secrets) {
+    if (cleaned.includes(secret)) {
+      cleaned = cleaned.split(secret).join('[redacted]');
+    }
+    for (const line of secret.split(/\r?\n/)) {
+      const trimmedLine = line.trim();
+      if (trimmedLine.length >= 3 && cleaned.includes(trimmedLine)) {
+        cleaned = cleaned.split(trimmedLine).join('[redacted]');
+      }
+    }
+  }
+
+  return cleaned.slice(0, MAX_HIDDEN_STDERR_LEN);
+}
+
+/**
+ * Redacts hidden test inputs, expected outputs, and captured stdout so neither
+ * the LLM feedback loop nor SSE clients can ever read hidden test data.
+ */
+export function redactSandboxResult(rawResult, suite = []) {
+  const suiteById = new Map();
+  for (const tc of suite || []) {
+    suiteById.set(tc.id, tc);
+  }
+
+  const rawResults = Array.isArray(rawResult?.results) ? rawResult.results : [];
+  const hasSuiteResults = rawResults.length > 0;
+
+  let publicTotal = 0;
+  let publicPassed = 0;
+  let hiddenTotal = 0;
+  let hiddenPassed = 0;
+
+  if (!hasSuiteResults && Array.isArray(suite) && suite.length > 0) {
+    for (const tc of suite) {
+      if (tc.hidden) hiddenTotal += 1;
+      else publicTotal += 1;
+    }
+  }
+
+  const redactedResults = rawResults.map((entry, idx) => {
+    const tc = suiteById.get(entry.id) || suite?.[idx] || null;
+    const isHidden = Boolean(entry.hidden ?? tc?.hidden);
+    const passed = Boolean(entry.passed);
+
+    if (isHidden) {
+      hiddenTotal += 1;
+      if (passed) hiddenPassed += 1;
+      return {
+        id: entry.id || tc?.id || `case-${idx + 1}`,
+        hidden: true,
+        passed,
+        status: entry.status || (passed ? 'ACCEPTED' : 'FAILED'),
+        exit_code: entry.exit_code ?? -1,
+        execution_time_ms: entry.execution_time_ms ?? 0,
+        stderr: sanitizeHiddenStderr(entry.stderr, tc),
+      };
     }
 
+    publicTotal += 1;
+    if (passed) publicPassed += 1;
+    return {
+      id: entry.id || tc?.id || `case-${idx + 1}`,
+      name: entry.name || tc?.name || `Test ${idx + 1}`,
+      hidden: false,
+      passed,
+      status: entry.status || (passed ? 'ACCEPTED' : 'FAILED'),
+      exit_code: entry.exit_code ?? -1,
+      execution_time_ms: entry.execution_time_ms ?? 0,
+      stdin: String(tc?.stdin ?? ''),
+      expected_output: String(tc?.expected_output ?? ''),
+      stdout: String(entry.stdout || '').slice(0, MAX_LOG_LEN),
+      stderr: String(entry.stderr || '').slice(0, MAX_LOG_LEN),
+    };
+  });
+
+  const totalCount =
+    rawResult?.total_count ?? (hasSuiteResults ? redactedResults.length : suite?.length || 1);
+  const passedCount =
+    rawResult?.passed_count ??
+    (hasSuiteResults
+      ? redactedResults.filter((r) => r.passed).length
+      : rawResult?.passed
+        ? totalCount
+        : 0);
+
+  const suiteSummary = {
+    passedCount,
+    totalCount,
+    publicPassed,
+    publicTotal,
+    hiddenPassed,
+    hiddenTotal,
+  };
+
+  // Pick representative case (first failing, else last passing)
+  const representative = hasSuiteResults
+    ? redactedResults.find((r) => !r.passed) || redactedResults[redactedResults.length - 1]
+    : null;
+  const representativeIsHidden = Boolean(representative?.hidden);
+
+  const sanitizedTopStderr = representative
+    ? representative.stderr
+    : rawResult?.status === 'COMPILATION_ERROR' || rawResult?.status === 'SANDBOX_INFRASTRUCTURE_ERROR'
+      ? String(rawResult?.stderr || '').slice(0, MAX_LOG_LEN)
+      : String(rawResult?.stderr || '').slice(0, MAX_LOG_LEN);
+
+  const sanitizedTopStdout = representative
+    ? representativeIsHidden
+      ? ''
+      : representative.stdout
+    : String(rawResult?.stdout || '').slice(0, MAX_LOG_LEN);
+
+  const topLevelResult = {
+    passed: Boolean(rawResult?.passed),
+    status: rawResult?.status || (rawResult?.exit_code === 0 ? 'ACCEPTED' : 'RUNTIME_ERROR'),
+    exit_code: representative?.exit_code ?? rawResult?.exit_code ?? -1,
+    stdout: sanitizedTopStdout,
+    stderr: sanitizedTopStderr,
+    execution_time_ms: representative?.execution_time_ms ?? rawResult?.execution_time_ms ?? 0,
+    compile_time_ms: rawResult?.compile_time_ms ?? 0,
+    passed_count: passedCount,
+    total_count: totalCount,
+    results: redactedResults,
+  };
+
+  const io = representativeIsHidden
+    ? {
+        stdin: '',
+        expectedOutput: '',
+        actualOutput: '',
+        stderr: sanitizedTopStderr,
+        hiddenFailure: !representative.passed,
+      }
+    : {
+        stdin: representative?.stdin ?? (!hasSuiteResults && suite?.[0] && !suite[0].hidden ? suite[0].stdin : ''),
+        expectedOutput:
+          representative?.expected_output ??
+          (!hasSuiteResults && suite?.[0] && !suite[0].hidden ? suite[0].expected_output : ''),
+        actualOutput: sanitizedTopStdout,
+        stderr: sanitizedTopStderr,
+        hiddenFailure: false,
+      };
+
+  return {
+    result: topLevelResult,
+    suiteSummary,
+    testResults: redactedResults,
+    io,
+  };
+}
+
+async function chatCompletionWithRateLimit(params, onEvent, iteration = 0, options = {}) {
+  const {
+    signal,
+    llmClient,
+    requestGapMs = DEFAULT_REQUEST_GAP_MS,
+    disableRateLimit = false,
+  } = options;
+
+  if (llmClient && disableRateLimit) {
+    throwIfAborted(signal);
+    return llmClient.chat.completions.create(params, signal ? { signal } : undefined);
+  }
+
+  const task = requestQueue.then(async () => {
+    throwIfAborted(signal);
+    if (!disableRateLimit && requestGapMs > 0) {
+      const lastTime = fs.existsSync(LIMIT_FILE) ? Number(fs.readFileSync(LIMIT_FILE, 'utf8')) : 0;
+      const waitMs = Math.max(0, requestGapMs - (Date.now() - lastTime));
+
+      if (waitMs > 0) {
+        const waitSec = (waitMs / 1000).toFixed(1);
+        console.log(`[Rate limiter] Waiting ${waitSec}s`);
+        onEvent?.({
+          schemaVersion: 2,
+          type: 'THOUGHT',
+          category: 'rate_limit',
+          iteration,
+          waitMs,
+          summary: `Rate limiter cooldown: waiting ${waitSec}s`,
+          content: `⏳ Rate limiter: cooling down ${waitSec}s...`,
+        });
+        await sleep(waitMs, signal);
+      }
+    }
+
+    const client = llmClient || getOpenAIClient();
     for (let attempt = 1; attempt <= 3; attempt++) {
       throwIfAborted(signal);
       let attemptedRequest = false;
       try {
         console.log('[Rate limiter] Sending LLM request');
         attemptedRequest = true;
-        return await openai.chat.completions.create(params, signal ? { signal } : undefined);
+        return await client.chat.completions.create(params, signal ? { signal } : undefined);
       } catch (err) {
         if (signal?.aborted || err.name === 'AbortError') {
           throw createAbortError();
@@ -146,94 +423,138 @@ async function chatCompletionWithRateLimit(params, onEvent, iteration = 0, signa
             iteration,
             waitMs: 35000,
             summary: `HTTP 429 rate limit hit (Attempt ${attempt}/3). Cooling down 35s...`,
-            content: `⏳ Rate limiter: HTTP 429 hit, cooling down 35.0s before retry #${attempt + 1}...`
+            content: `⏳ Rate limiter: HTTP 429 hit, cooling down 35.0s before retry #${attempt + 1}...`,
           });
           await sleep(35_000, signal);
         } else throw err;
       } finally {
-        if (attemptedRequest) {
+        if (attemptedRequest && !disableRateLimit && requestGapMs > 0) {
           fs.writeFileSync(LIMIT_FILE, String(Date.now()));
         }
       }
     }
   });
-  requestQueue = task.catch(() => { });
+  requestQueue = task.catch(() => {});
   return task;
 }
 
 // 3. Define the System Prompt for the Autonomous C++ SWE Agent
 const SYSTEM_PROMPT = `You are an autonomous Principal C++ Software Engineering Agent.
-Your objective is to solve algorithmic and systems programming problems by writing clean, optimal C++20 code, testing it in an isolated execution sandbox, and iteratively fixing any bugs until all tests pass.
+Your objective is to solve algorithmic and systems programming problems by writing clean, optimal C++20 code, testing it in an isolated execution sandbox, and iteratively fixing any bugs until all public and hidden tests pass.
 
 OPERATIONAL PROTOCOL (ReAct Pattern):
-1. REASON: Before invoking any tool, analyze the problem constraints (time/space complexity, edge cases, integer overflow, memory bounds).
-2. ACT: Call the \`execute_cpp_code\` tool with a complete, self-contained C++ source file (including all required headers and \`int main()\`).
+1. REASON: Before invoking any tool, analyze the problem constraints (time/space complexity, edge cases, 64-bit integer overflow, memory bounds).
+2. ACT: Call the \`execute_cpp_code\` tool with a complete, self-contained C++20 source file (including all required headers and \`int main()\`). When the orchestrator supplies an authoritative test suite (including hidden cases), your code is evaluated automatically against all cases.
 3. OBSERVE & SELF-CORRECT:
    - If compilation fails (status: "COMPILATION_ERROR"), read the exact line numbers and compiler diagnostics in \`stderr\`. Fix syntax or type errors immediately.
-   - If a runtime crash occurs (e.g., SIGSEGV / Exit Code 139, SIGABRT, or Time Limit Exceeded), inspect pointer arithmetic, vector out-of-bounds accesses, or infinite recursion.
-   - If test cases fail (status: "WRONG_ANSWER"), compare \`stdout\` against expected output and fix your algorithmic logic.
+   - If a runtime crash occurs (e.g., SIGSEGV / Exit Code 139, SIGABRT, or Time Limit Exceeded), inspect pointer arithmetic, vector out-of-bounds accesses, or infinite loops/recursion.
+   - If public or hidden test cases fail (status: "WRONG_ANSWER"), analyze edge cases (overflow, negatives, n=0/n=1, duplicates, boundary indices) and fix your algorithmic logic.
 4. TERMINATE: Once the sandbox returns \`passed: true\` (all tests passing), stop calling tools and provide a concise final summary of your solution and its complexity.
 You can also inspect and patch ./repo files using list_files, read_file, and write_file.`;
 
-// 4. Define the Strict JSON Schema for Tools
+// 4. Define the JSON Schema for Tools
 const tools = [
-  { type: 'function', function: { name: 'list_files', description: 'List files in ./repo', parameters: { type: 'object', properties: {} } } },
-  { type: 'function', function: { name: 'read_file', description: 'Read file in ./repo', parameters: { type: 'object', properties: { filepath: { type: 'string' } }, required: ['filepath'] } } },
-  { type: 'function', function: { name: 'write_file', description: 'Write file in ./repo', parameters: { type: 'object', properties: { filepath: { type: 'string' }, content: { type: 'string' } }, required: ['filepath', 'content'] } } },
+  {
+    type: 'function',
+    function: {
+      name: 'list_files',
+      description: 'List files in ./repo',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: 'Read file in ./repo',
+      parameters: {
+        type: 'object',
+        properties: { filepath: { type: 'string' } },
+        required: ['filepath'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description: 'Write file in ./repo',
+      parameters: {
+        type: 'object',
+        properties: {
+          filepath: { type: 'string' },
+          content: { type: 'string' },
+        },
+        required: ['filepath', 'content'],
+      },
+    },
+  },
   {
     type: 'function',
     function: {
       name: 'execute_cpp_code',
-      description: 'Compiles and executes C++20 source code inside an isolated Docker/Isolate sandbox against provided stdin test inputs. Returns stdout, stderr, exit code, execution time, and pass/fail status.',
-      strict: true,
+      description:
+        'Compiles and executes C++20 source code inside the isolated Node.js C++20 sandbox against authoritative test cases (or optional custom_tests when no authoritative suite was supplied). Returns compile/run diagnostics and pass/fail status.',
       parameters: {
         type: 'object',
         properties: {
           reasoning: {
             type: 'string',
-            description: 'Brief explanation of the approach being tested or the specific bug being fixed in this iteration.'
+            description:
+              'Brief explanation of the approach being tested or the specific bug being fixed in this iteration.',
           },
           cpp_source_code: {
             type: 'string',
-            description: 'Complete, compilable C++20 source code including #include directives and main() function.'
+            description:
+              'Complete, compilable C++20 source code including #include directives and main() function.',
           },
-          stdin_input: {
-            type: 'string',
-            description: 'Standard input (stdin) payload to feed into the compiled binary during execution.'
+          custom_tests: {
+            type: 'array',
+            description:
+              'Optional self-check test cases used ONLY when no authoritative test suite was provided by the orchestrator/preset.',
+            items: {
+              type: 'object',
+              properties: {
+                stdin: { type: 'string' },
+                expected_output: { type: 'string' },
+              },
+              required: ['stdin', 'expected_output'],
+              additionalProperties: false,
+            },
           },
-          expected_output: {
-            type: 'string',
-            description: 'The exact expected stdout string to verify correctness against.'
-          }
         },
-        required: ['reasoning', 'cpp_source_code', 'stdin_input', 'expected_output'],
-        additionalProperties: false
-      }
-    }
-  }
+        required: ['reasoning', 'cpp_source_code'],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 /**
- * Dispatches C++ source code and test inputs to the Go + Docker + Isolate Sandbox.
+ * Dispatches C++ source code and normalized test cases to the consolidated Node.js C++20 Sandbox.
  */
-async function callGoSandbox({ cpp_source_code, stdin_input, expected_output }, signal) {
+async function callSandbox({ source_code, test_cases, time_limit_ms = 2000 }, signal, sandboxUrl = SANDBOX_API_URL) {
   throwIfAborted(signal);
+  const timeoutBudgetMs = Math.min(
+    60000,
+    Math.max(15000, test_cases.length * (time_limit_ms + 1000) + 7000)
+  );
   try {
     const combinedSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
-      : AbortSignal.timeout(10000);
-    const response = await fetch(SANDBOX_API_URL, {
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutBudgetMs)])
+      : AbortSignal.timeout(timeoutBudgetMs);
+
+    const response = await fetch(sandboxUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         language: 'cpp',
-        source_code: cpp_source_code,
-        stdin: stdin_input,
-        expected_output: expected_output,
-        time_limit_ms: 2000,
-        memory_limit_kb: 262144 // 256 MB
+        source_code,
+        test_cases,
+        time_limit_ms,
+        memory_limit_kb: 262144, // 256 MB
       }),
-      signal: combinedSignal
+      signal: combinedSignal,
     });
 
     if (!response.ok) {
@@ -252,31 +573,70 @@ async function callGoSandbox({ cpp_source_code, stdin_input, expected_output }, 
       status: 'SANDBOX_INFRASTRUCTURE_ERROR',
       exit_code: -1,
       stdout: '',
-      stderr: `Failed to reach Go Execution Sandbox at ${SANDBOX_API_URL}. Error: ${error.message}`,
-      execution_time_ms: 0
+      stderr: `Failed to reach C++20 Execution Sandbox at ${sandboxUrl}. Error: ${error.message}`,
+      execution_time_ms: 0,
+      compile_time_ms: 0,
+      passed_count: 0,
+      total_count: test_cases.length,
+      results: [],
     };
   }
 }
 
 /**
- * Formats the Go Sandbox response into a structured diagnostic payload for the LLM context window.
+ * Formats the redacted sandbox response into structured diagnostic JSON for the LLM context window.
+ * Hidden test inputs, expected outputs, and stdout are strictly omitted.
  */
-function formatSandboxFeedback(result) {
-  const MAX_LOG_LEN = 4000;
-  const cleanStdout = (result.stdout || '').slice(0, MAX_LOG_LEN);
-  const cleanStderr = (result.stderr || '').slice(0, MAX_LOG_LEN);
+export function formatSandboxFeedback(redactedInput) {
+  const { result, suiteSummary, testResults } = redactedInput?.suiteSummary
+    ? redactedInput
+    : redactSandboxResult(redactedInput, []);
 
   const diagnostic = {
     passed: Boolean(result.passed),
     status: result.status || (result.exit_code === 0 ? 'FINISHED' : 'RUNTIME_ERROR'),
     exit_code: result.exit_code,
+    compile_time_ms: result.compile_time_ms || 0,
     execution_time_ms: result.execution_time_ms || 0,
-    stdout: cleanStdout,
-    stderr: cleanStderr,
+    suite_summary: {
+      passed_count: suiteSummary.passedCount,
+      total_count: suiteSummary.totalCount,
+      public_passed: suiteSummary.publicPassed,
+      public_total: suiteSummary.publicTotal,
+      hidden_passed: suiteSummary.hiddenPassed,
+      hidden_total: suiteSummary.hiddenTotal,
+    },
+    results: testResults.map((entry) =>
+      entry.hidden
+        ? {
+            id: entry.id,
+            hidden: true,
+            passed: entry.passed,
+            status: entry.status,
+            exit_code: entry.exit_code,
+            execution_time_ms: entry.execution_time_ms,
+            stderr: entry.stderr,
+          }
+        : {
+            id: entry.id,
+            name: entry.name,
+            hidden: false,
+            passed: entry.passed,
+            status: entry.status,
+            exit_code: entry.exit_code,
+            execution_time_ms: entry.execution_time_ms,
+            stdout: entry.stdout,
+            stderr: entry.stderr,
+          }
+    ),
     self_correction_directive: result.passed
       ? 'ALL TESTS PASSED. Do not call execute_cpp_code again. Present the final verified solution to the user.'
-      : 'EXECUTION FAILED. Analyze the stderr/stdout and exit_code above, identify the root cause, and invoke execute_cpp_code with the corrected C++ code.'
+      : 'EXECUTION FAILED. Analyze the failing public/hidden test statuses, stderr, and exit codes above (hidden test inputs and expected outputs are intentionally withheld). Identify edge cases or bugs and invoke execute_cpp_code with the corrected C++20 code.',
   };
+
+  if (result.status === 'COMPILATION_ERROR' && result.stderr) {
+    diagnostic.compiler_stderr = result.stderr.slice(0, MAX_LOG_LEN);
+  }
 
   return JSON.stringify(diagnostic, null, 2);
 }
@@ -284,47 +644,76 @@ function formatSandboxFeedback(result) {
 /**
  * Core Asynchronous ReAct Loop
  */
-export async function runAgentLoop(problemPrompt, onEvent = () => { }, options = {}) {
-  const { signal } = options;
+export async function runAgentLoop(problemPrompt, onEvent = () => {}, options = {}) {
+  const {
+    signal,
+    testSuite,
+    test_cases,
+    stdin,
+    expectedOutput,
+    expected_output,
+    timeLimitMs = 2000,
+    llmClient,
+    sandboxUrl = SANDBOX_API_URL,
+    model = process.env.LLM_MODEL || LLM_MODEL,
+    maxIterations: requestedMaxIterations,
+    requestGapMs = DEFAULT_REQUEST_GAP_MS,
+    disableRateLimit = false,
+  } = options;
+
+  const effectiveMaxIterations =
+    Number.isFinite(requestedMaxIterations) && requestedMaxIterations > 0
+      ? Math.min(Math.floor(requestedMaxIterations), MAX_ITERATIONS_HARD_CAP)
+      : MAX_ITERATIONS;
+
+  const authoritativeSuite = normalizeTestSuite({
+    testSuite,
+    test_cases,
+    stdin,
+    expectedOutput,
+    expected_output,
+  });
+
   const workspaceDir = createRunWorkspace();
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
-    { role: 'user', content: problemPrompt }
+    { role: 'user', content: problemPrompt },
   ];
 
   let iteration = 0;
   let isSolved = false;
+  let lastSuiteSummary = null;
 
   console.log(`\n=============================================================`);
-  console.log(`🚀 Starting Autonomous SWE Agent | Model: ${LLM_MODEL}`);
+  console.log(`🚀 Starting Autonomous SWE Agent | Model: ${model}`);
   console.log(`=============================================================\n`);
 
   try {
-    while (iteration < MAX_ITERATIONS) {
+    while (iteration < effectiveMaxIterations) {
       throwIfAborted(signal);
       iteration++;
-      console.log(`\n--- [Iteration ${iteration}/${MAX_ITERATIONS}] Requesting LLM Reasoning ---`);
+      console.log(`\n--- [Iteration ${iteration}/${effectiveMaxIterations}] Requesting LLM Reasoning ---`);
       onEvent({
         schemaVersion: 2,
         type: 'ITERATION_START',
         iteration,
-        maxIterations: MAX_ITERATIONS,
-        message: `Starting Iteration ${iteration} of ${MAX_ITERATIONS}`
+        maxIterations: effectiveMaxIterations,
+        message: `Starting Iteration ${iteration} of ${effectiveMaxIterations}`,
       });
 
       let response;
       try {
         response = await chatCompletionWithRateLimit(
           {
-            model: LLM_MODEL,
-            messages: messages,
-            tools: tools,
+            model,
+            messages,
+            tools,
             tool_choice: 'auto',
-            temperature: 0.1
+            temperature: 0.1,
           },
           onEvent,
           iteration,
-          signal
+          { signal, llmClient, requestGapMs, disableRateLimit }
         );
       } catch (llmError) {
         if (llmError.name === 'AbortError' || signal?.aborted) {
@@ -346,7 +735,7 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
           category: 'reasoning',
           iteration,
           summary: summarizeReasoning(assistantMessage.content),
-          content: assistantMessage.content
+          content: assistantMessage.content,
         });
       }
 
@@ -358,13 +747,14 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
           iteration,
           solved: isSolved,
           summary: summarizeReasoning(assistantMessage.content) || 'Agent completed reasoning loop.',
-          content: assistantMessage.content
+          content: assistantMessage.content,
         });
         return {
           success: isSolved,
           iterationsUsed: iteration,
           finalAnswer: assistantMessage.content,
-          history: messages
+          suiteSummary: lastSuiteSummary,
+          history: messages,
         };
       }
 
@@ -385,7 +775,7 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
             toolCallId,
             status: 'MALFORMED_TOOL_ARGUMENTS',
             reasoning: `Malformed tool JSON arguments (${parseError.message}). Requesting self-correction.`,
-            error: parseError.message
+            error: parseError.message,
           });
           messages.push({
             role: 'tool',
@@ -393,8 +783,8 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
             content: JSON.stringify({
               passed: false,
               status: 'MALFORMED_TOOL_ARGUMENTS',
-              stderr: `Failed to parse tool JSON arguments: ${parseError.message}. Ensure strings and newlines in cpp_source_code are properly escaped.`
-            })
+              stderr: `Failed to parse tool JSON arguments: ${parseError.message}. Ensure strings and newlines in cpp_source_code are properly escaped.`,
+            }),
           });
           continue;
         }
@@ -412,14 +802,15 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
               toolCallId,
               args: { directory: './repo' },
               reasoning: `Listed ${files.length} file(s) in ./repo: ${files.join(', ')}`,
-              resultSummary: out
+              resultSummary: out,
             });
           } else if (fn.name === 'read_file') {
             try {
               const { resolvedTarget, relPath } = resolveWorkspacePath(workspaceDir, parsedArgs.filepath);
-              out = fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile()
-                ? fs.readFileSync(resolvedTarget, 'utf8')
-                : `ERROR: File "${relPath}" not found in ./repo`;
+              out =
+                fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile()
+                  ? fs.readFileSync(resolvedTarget, 'utf8')
+                  : `ERROR: File "${relPath}" not found in ./repo`;
               onEvent({
                 schemaVersion: 2,
                 type: 'TOOL_CALL',
@@ -428,7 +819,7 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
                 toolCallId,
                 args: { filepath: relPath, bytes: out.length },
                 reasoning: `Read ./repo/${relPath} (${out.length} bytes)`,
-                code: out
+                code: out,
               });
             } catch (pathError) {
               out = `ERROR: ${pathError.message}`;
@@ -440,7 +831,7 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
                 toolCallId,
                 status: 'INVALID_PATH',
                 reasoning: out,
-                error: pathError.message
+                error: pathError.message,
               });
             }
           } else if (fn.name === 'write_file') {
@@ -458,7 +849,7 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
                 toolCallId,
                 args: { filepath: relPath, bytes: content.length },
                 reasoning: `Patched ./repo/${relPath} (${content.length} bytes)`,
-                code: content
+                code: content,
               });
             } catch (pathError) {
               out = `ERROR: ${pathError.message}`;
@@ -470,7 +861,7 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
                 toolCallId,
                 status: 'INVALID_PATH',
                 reasoning: out,
-                error: pathError.message
+                error: pathError.message,
               });
             }
           }
@@ -481,9 +872,57 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
         const sourceCode = parsedArgs.cpp_source_code || '';
         const codeLines = sourceCode ? sourceCode.split('\n').length : 0;
 
+        // Authoritative suite always takes precedence over LLM-supplied custom_tests
+        let effectiveSuite = authoritativeSuite;
+        let usingAuthoritativeSuite = Boolean(authoritativeSuite);
+        if (!effectiveSuite) {
+          const customTests = Array.isArray(parsedArgs.custom_tests)
+            ? parsedArgs.custom_tests.filter(
+                (tc) => tc && typeof tc.expected_output === 'string'
+              )
+            : [];
+          if (customTests.length > 0) {
+            effectiveSuite = customTests.map((tc, idx) => ({
+              id: `custom-${idx + 1}`,
+              name: `Self-Check ${idx + 1}`,
+              hidden: false,
+              stdin: String(tc.stdin ?? ''),
+              expected_output: tc.expected_output,
+            }));
+          }
+        }
+
+        if (!effectiveSuite || effectiveSuite.length === 0) {
+          onEvent({
+            schemaVersion: 2,
+            type: 'TOOL_CALL',
+            iteration,
+            tool: 'execute_cpp_code',
+            toolCallId,
+            status: 'NO_TEST_CASES',
+            reasoning: parsedArgs.reasoning || 'No test cases supplied for verification.',
+            code: sourceCode,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: toolCallId,
+            content: JSON.stringify({
+              passed: false,
+              status: 'NO_TEST_CASES',
+              stderr:
+                'No test suite was provided by the orchestrator and no custom_tests were included. Supply at least one { stdin, expected_output } entry in custom_tests.',
+            }),
+          });
+          continue;
+        }
+
+        const firstPublicCase = effectiveSuite.find((tc) => !tc.hidden) || null;
+
         console.log(`🛠  [Tool Call: execute_cpp_code]`);
         console.log(`   ├─ Reasoning: ${parsedArgs.reasoning}`);
-        console.log(`   └─ Dispatching C++ payload (${sourceCode.length} bytes) to Go Sandbox...`);
+        console.log(
+          `   └─ Dispatching C++ payload (${sourceCode.length} bytes, ${effectiveSuite.length} test case(s), authoritative=${usingAuthoritativeSuite}) to C++20 Sandbox...`
+        );
 
         onEvent({
           schemaVersion: 2,
@@ -493,23 +932,39 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
           toolCallId,
           reasoning: parsedArgs.reasoning,
           args: {
-            stdin_input: parsedArgs.stdin_input,
-            expected_output: parsedArgs.expected_output,
             code_bytes: sourceCode.length,
-            code_lines: codeLines
+            code_lines: codeLines,
+            test_count: effectiveSuite.length,
+            authoritative: usingAuthoritativeSuite,
           },
           code: sourceCode,
-          stdin: parsedArgs.stdin_input,
-          expectedOutput: parsedArgs.expected_output
+          stdin: firstPublicCase?.stdin ?? '',
+          expectedOutput: firstPublicCase?.expected_output ?? '',
         });
 
-        const sandboxResult = await callGoSandbox(parsedArgs, signal);
+        const rawSandboxResult = await callSandbox(
+          {
+            source_code: sourceCode,
+            test_cases: effectiveSuite,
+            time_limit_ms: timeLimitMs,
+          },
+          signal,
+          sandboxUrl
+        );
+
+        const redacted = redactSandboxResult(rawSandboxResult, effectiveSuite);
+        const { result: sandboxResult, suiteSummary, testResults, io } = redacted;
+        lastSuiteSummary = suiteSummary;
 
         if (sandboxResult.passed) {
           isSolved = true;
-          console.log(`🟢 [Sandbox Result]: PASSED (${sandboxResult.execution_time_ms}ms)`);
+          console.log(
+            `🟢 [Sandbox Result]: PASSED ${suiteSummary.passedCount}/${suiteSummary.totalCount} (${sandboxResult.execution_time_ms}ms)`
+          );
         } else {
-          console.log(`🔴 [Sandbox Result]: FAILED | Status: ${sandboxResult.status} | Exit Code: ${sandboxResult.exit_code}`);
+          console.log(
+            `🔴 [Sandbox Result]: FAILED ${suiteSummary.passedCount}/${suiteSummary.totalCount} | Status: ${sandboxResult.status} | Exit Code: ${sandboxResult.exit_code}`
+          );
           if (sandboxResult.stderr) {
             console.log(`   └─ Stderr Trace: ${sandboxResult.stderr.trim().slice(0, 300)}`);
           }
@@ -520,33 +975,32 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
           type: 'SANDBOX_RESULT',
           iteration,
           result: sandboxResult,
+          suiteSummary,
+          testResults,
           sandboxMeta: {
             language: 'C++20',
             compiler: 'g++ -std=c++20 -O2',
-            timeLimitMs: 2000,
-            memoryLimitKb: 262144
+            timeLimitMs,
+            memoryLimitKb: 262144,
+            compileTimeMs: sandboxResult.compile_time_ms || 0,
+            authoritative: usingAuthoritativeSuite,
           },
-          io: {
-            stdin: parsedArgs.stdin_input || '',
-            expectedOutput: parsedArgs.expected_output || '',
-            actualOutput: (sandboxResult.stdout || '').slice(0, 4000),
-            stderr: (sandboxResult.stderr || '').slice(0, 4000)
-          }
+          io,
         });
 
         if (sandboxResult.status === 'SANDBOX_INFRASTRUCTURE_ERROR') {
           const infraError = new Error(
-            sandboxResult.stderr || `Execution sandbox is unavailable at ${SANDBOX_API_URL}.`
+            sandboxResult.stderr || `Execution sandbox is unavailable at ${sandboxUrl}.`
           );
           infraError.code = 'SANDBOX_INFRASTRUCTURE_ERROR';
           throw infraError;
         }
 
-        const toolFeedbackPayload = formatSandboxFeedback(sandboxResult);
+        const toolFeedbackPayload = formatSandboxFeedback(redacted);
         messages.push({
           role: 'tool',
           tool_call_id: toolCallId,
-          content: toolFeedbackPayload
+          content: toolFeedbackPayload,
         });
 
         if (sandboxResult.passed) {
@@ -554,43 +1008,45 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
           const finalAnswer =
             parsedArgs.cpp_source_code ||
             assistantMessage.content ||
-            'The C++ solution passed sandbox verification.';
+            'The C++20 solution passed sandbox verification.';
 
           onEvent({
             schemaVersion: 2,
             type: 'FINAL_ANSWER',
             iteration,
             solved: true,
-            summary: `Verified C++20 solution passed all sandbox tests in ${sandboxResult.execution_time_ms || 0}ms on Iteration ${iteration}.`,
-            content: finalAnswer
+            summary: `Verified C++20 solution passed ${suiteSummary.passedCount}/${suiteSummary.totalCount} sandbox tests in ${sandboxResult.execution_time_ms || 0}ms on Iteration ${iteration}.`,
+            content: finalAnswer,
           });
 
           return {
             success: true,
             iterationsUsed: iteration,
             finalAnswer,
-            history: messages
+            suiteSummary,
+            history: messages,
           };
         }
       }
     }
 
-    console.warn(`\n⛔️ [Guardrail Triggered]: Reached MAX_ITERATIONS (${MAX_ITERATIONS}) without final termination.`);
+    console.warn(`\n⛔️ [Guardrail Triggered]: Reached MAX_ITERATIONS (${effectiveMaxIterations}) without final termination.`);
 
     onEvent({
       schemaVersion: 2,
       type: 'MAX_ITERATIONS_REACHED',
-      iteration: MAX_ITERATIONS,
-      maxIterations: MAX_ITERATIONS,
+      iteration: effectiveMaxIterations,
+      maxIterations: effectiveMaxIterations,
       solved: isSolved,
-      message: `Reached maximum limit of ${MAX_ITERATIONS} iterations without passing verification.`
+      message: `Reached maximum limit of ${effectiveMaxIterations} iterations without passing verification.`,
     });
 
     return {
       success: isSolved,
-      iterationsUsed: MAX_ITERATIONS,
+      iterationsUsed: effectiveMaxIterations,
       finalAnswer: 'Max iterations reached before the agent could converge on a verified solution.',
-      history: messages
+      suiteSummary: lastSuiteSummary,
+      history: messages,
     };
   } finally {
     try {
@@ -602,7 +1058,15 @@ export async function runAgentLoop(problemPrompt, onEvent = () => { }, options =
 }
 
 // --- CLI Smoke Test Entrypoint ---
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, '/')}` || process.argv[1]?.endsWith('agent.js')) {
+const isAgentMainModule =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isAgentMainModule) {
+  try {
+    resolveLlmConfig();
+  } catch (err) {
+    console.error(`❌ [Startup Error]: ${err.message}`);
+    process.exit(1);
+  }
   const sampleProblem = `
 Problem: Find the Maximum Subarray Sum (Kadane's Algorithm) with 64-bit integers.
 Write a C++20 program that reads an integer N from stdin, followed by N space-separated integers (which can be negative and up to 10^9 in magnitude).
@@ -614,7 +1078,24 @@ Expected Output:
 1999999997
 `;
 
-  runAgentLoop(sampleProblem)
+  runAgentLoop(sampleProblem, undefined, {
+    testSuite: [
+      {
+        id: 'pub-1',
+        name: 'Large positive sum',
+        stdin: '5\n-2 1000000000 -3 1000000000 -1\n',
+        expected_output: '1999999997',
+        hidden: false,
+      },
+      {
+        id: 'hid-1',
+        name: 'All negative',
+        stdin: '4\n-5 -2 -9 -3\n',
+        expected_output: '-2',
+        hidden: true,
+      },
+    ],
+  })
     .then((res) => {
       console.log('\n=== Final Execution Summary ===');
       console.log(`Solved: ${res.success} | Iterations: ${res.iterationsUsed}`);

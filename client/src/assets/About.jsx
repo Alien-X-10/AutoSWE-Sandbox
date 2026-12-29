@@ -15,9 +15,9 @@ const FLOW_STEPS = [
     id: 2,
     stage: 'ORCHESTRATOR (:3001)',
     eventTag: 'event: ITERATION_START',
-    title: '2. ReAct Loop & 21s Rate-Limit Guard',
-    simple: 'The Node.js manager starts Attempt #1 and makes sure we never exceed free AI speed limits.',
-    technical: 'agent.js initializes conversation memory, enforces the 21,000ms (5 RPM) persistent request queue (maxRetries: 0), and emits ITERATION_START to the browser.',
+    title: '2. ReAct Loop & 12.5s Rate-Limit Guard',
+    simple: 'The Node.js manager starts Attempt #1 and paces cloud API requests to stay under free-tier limits.',
+    technical: 'agent.js initializes conversation memory, enforces the configurable 12,500ms (~4.8 RPM) request queue (maxRetries: 0), and emits ITERATION_START to the browser.',
     color: '#e2b453'
   },
   {
@@ -25,17 +25,17 @@ const FLOW_STEPS = [
     stage: 'THE BRAIN (LLM)',
     eventTag: 'event: THOUGHT + TOOL_CALL',
     title: '3. AI Reasons & Invokes a Tool',
-    simple: 'The AI thinks through the math, inspects ./repo files if needed, and writes a complete C++20 program.',
-    technical: 'Gemini 2.5 Flash / Qwen2.5-Coder (temp 0.1) outputs reasoning and triggers strict JSON tool calls: list_files, read_file, write_file, or execute_cpp_code.',
+    simple: 'The AI thinks through constraints and edge cases, inspects ./repo files if needed, and writes a complete C++20 program.',
+    technical: 'OpenAI-compatible models (e.g. gemini-2.5-flash, gemini-3.1-flash-lite-preview, or local Ollama at temp 0.1) invoke list_files, read_file, write_file, or execute_cpp_code.',
     color: '#c792ea'
   },
   {
     id: 4,
-    stage: 'DOCKER SANDBOX (:8085)',
+    stage: 'C++20 SANDBOX (:8080)',
     eventTag: 'event: SANDBOX_RESULT (FAIL)',
-    title: '4. Attempt 1 Fails in Safe Test Room',
-    simple: 'Inside a locked Docker container, the code is compiled and tested. Suppose Attempt 1 uses 32-bit int and overflows!',
-    technical: 'Isolated container compiles with g++ -std=c++20 -O2 (256MB RAM cap, 2s timeout). Binary outputs -294967296 instead of 4000000000 -> returns status: WRONG_ANSWER + stderr.',
+    title: '4. Attempt 1 Fails Public/Hidden Tests',
+    simple: 'Inside the hardened Node.js C++20 sandbox, code is compiled once and run against public and hidden edge cases.',
+    technical: 'Compiles with g++ -std=c++20 -O2 (no shell, env: {}, 64 KiB stream cap, process-group SIGKILL timeout). Hidden inputs, expected outputs, and stdout are strictly redacted.',
     color: '#f85149'
   },
   {
@@ -43,8 +43,8 @@ const FLOW_STEPS = [
     stage: 'SELF-HEALING LOOP',
     eventTag: 'event: TOOL_CALL (Iter 2)',
     title: '5. Automatic Feedback & Bug Patch',
-    simple: 'Instead of giving up, the error log is fed right back to the AI. It spots the overflow and upgrades int to 64-bit long long.',
-    technical: 'formatSandboxFeedback() truncates stdout/stderr to 4,000 chars and appends a self-correction directive to messages[]. Iteration 2 patches the C++ code and re-tests.',
+    simple: 'Redacted test verdicts and compiler diagnostics go back to the AI. It spots the bug and upgrades int to 64-bit long long.',
+    technical: 'formatSandboxFeedback() strips hidden I/O, truncates logs to 4,000 chars, and appends a self-correction directive to messages[]. Iteration 2 patches the C++20 code and re-tests.',
     color: '#7cd4fd'
   },
   {
@@ -52,8 +52,8 @@ const FLOW_STEPS = [
     stage: 'VERIFIED OUTPUT (:5173)',
     eventTag: 'event: FINAL_ANSWER',
     title: '6. All Tests Pass -> Stream Complete',
-    simple: 'The fixed code passes in 12ms! You see the green Passed badge, the red/green code diff, and the saved run in History.',
-    technical: 'Sandbox returns passed: true (ACCEPTED). Orchestrator exits the while loop early to save tokens, persists the trace to History, and closes the SSE stream.',
+    simple: 'The fixed code passes every public and hidden test! You see the green badge, code diff, and saved run in PostgreSQL History.',
+    technical: 'Sandbox returns passed: true (ACCEPTED). Orchestrator exits early, persists the Schema v2 trace to Neon PostgreSQL (agent_runs / agent_events), and closes the SSE stream.',
     color: '#25d366'
   }
 ];
@@ -65,9 +65,9 @@ const ARCHITECTURE_LAYERS = [
     name: 'The Brain (LLM Inference Engine)',
     simple: 'Think of this as the senior programmer’s mind. It reads your problem, plans an algorithm, and decides which tool to use next.',
     specs: [
-      'Models: Gemini 2.5 Flash (Cloud) or Qwen2.5-Coder:14b (Local Ollama)',
+      'Models: gemini-2.5-flash, gemini-3.1-flash-lite-preview, gpt-4o, or local Ollama',
+      'Fail-fast LLM_API_KEY check (local Ollama opt-in restricted to localhost / 127.0.0.1)',
       'Deterministic sampling (temperature: 0.1) for syntax accuracy',
-      'Strict JSON Schema function calling (additionalProperties: false)',
       'Zero-code-change switching via OpenAI-compatible SDK baseURL'
     ]
   },
@@ -75,36 +75,36 @@ const ARCHITECTURE_LAYERS = [
     layer: 'LAYER 2',
     icon: '🔄',
     name: 'The Manager (Node.js ReAct Orchestrator)',
-    simple: 'Think of this as the project manager. It passes messages between the AI Brain, your local ./repo files, the Docker test room, and your browser screen.',
+    simple: 'Think of this as the project manager. It coordinates the AI Brain, isolated per-run ./repo workspaces, the C++20 sandbox, PostgreSQL persistence, and your browser.',
     specs: [
-      'Files: server.js + agent.js running on ',
-      'Enforces MAX_ITERATIONS = 5 and early loop termination on PASSED',
-      'Built-in 21-second (5 RPM) rate-limiter queue preventing HTTP 429 errors',
-      'Streams real-time telemetry frames over Server-Sent Events (SSE)'
+      'Files: server.js + agent.js running on port 3001',
+      'Enforces configurable MAX_ITERATIONS (default 10, hard-capped at 10) with early exit on pass',
+      'Configurable 12.5s (~4.8 RPM) rate-limiter queue (LLM_REQUEST_GAP_MS) with HTTP 429 cooldown',
+      'Persists users, user_sessions, agent_runs, and agent_events in Neon PostgreSQL'
     ]
   },
   {
     layer: 'LAYER 3',
     icon: '🛡️',
-    name: 'The Safe Test Room (Docker C++20 Sandbox)',
-    simple: 'A sealed virtual mini-computer inside your PC. Even if the AI writes a program that crashes or loops forever, it can never harm your real machine.',
+    name: 'The Hardened Sandbox (Node.js C++20 Runner)',
+    simple: 'A locked-down execution runner that compiles once and checks every public and hidden test case safely without exposing secrets.',
     specs: [
-      'Container: Isolated g++ (C++20, -O2) service on port 8085 -> 8080',
-      'Resource Limits: 256 MB RAM ceiling, 2,000ms execution timeout',
-      'Auto-inlines local #include "file.h" headers from ./repo before compiling',
-      'Captures exact exit_code, stdout, stderr, and execution_time_ms'
+      'Canonical runner: sandbox/sandbox-server.js on port 8080 (node:24-alpine + g++ container)',
+      'Shell-free execFile/spawn, empty child env: {}, 64 KiB output cap, process-group SIGKILL timeout',
+      'Hardened Docker flags: --network=none --read-only --pids-limit=64 --memory=256m --cap-drop=ALL',
+      'Guaranteed temp dir cleanup and bounded concurrency semaphore (no shared file races)'
     ]
   },
   {
     layer: 'LAYER 4',
     icon: '🖥️',
     name: 'The Control Room (React 19 Telemetry IDE)',
-    simple: 'The dashboard you are using right now. It lets you watch every thought, inspect red/green code fixes across attempts, and review past runs.',
+    simple: 'The dashboard you are using right now. Watch live thoughts, inspect code diffs, see multi-case suite pass badges, and replay past runs.',
     specs: [
-      '3-Column Obsidian & Gold IDE running on Vite (http://localhost:5173)',
+      '3-Column Obsidian & Gold IDE running on Vite (dev :5173, production Vercel)',
+      'Authoritative public + hidden preset suites with redacted failure display',
       'Iteration version switcher (Iter 1, Iter 2) + visual Diff vs Iter 1 mode',
-      'Direct .cpp / .h file upload into ./repo workspace',
-      'Persistent Run History viewer (/api/agent/runs) with full event replay'
+      'PostgreSQL Run History viewer (/api/agent/runs) with Schema v2 + legacy replay'
     ]
   }
 ];
@@ -171,10 +171,10 @@ export default function About({ onNavigateWorkspace }) {
         <section className="about-hero">
           <div className="about-badge-row">
             <span className="about-pill">⚡ Autonomous ReAct Agent</span>
-            <span className="about-pill">🛡️ Docker C++20 Isolation</span>
-            <span className="about-pill">⏱️ 21s 5-RPM Rate Limiter</span>
-            <span className="about-pill">📡 Live SSE Telemetry</span>
-            <span className="about-pill">📁 Multi-File ./repo Patching</span>
+            <span className="about-pill">🛡️ Hardened C++20 Sandbox</span>
+            <span className="about-pill">⏱️ 12.5s (~4.8 RPM) Rate Limiter</span>
+            <span className="about-pill">🧪 Public + Hidden Test Suites</span>
+            <span className="about-pill">📡 Live SSE + PostgreSQL History</span>
           </div>
 
           <h1>What is AutoSWE Sandbox?</h1>
@@ -212,7 +212,7 @@ export default function About({ onNavigateWorkspace }) {
                 📡 Live Event &amp; Data-Flow Diagram (Input ➔ Processing ➔ Output)
               </div>
               <div className="section-sub">
-                Click any card or press <strong>Simulate Self-Healing Flow</strong> to watch how a request travels across ports :5173, :3001, and :8085.
+                Click any card or press <strong>Simulate Self-Healing Flow</strong> to watch how a request travels across ports :5173, :3001, and :8080.
               </div>
             </div>
             <div className="sim-controls">
@@ -271,7 +271,7 @@ export default function About({ onNavigateWorkspace }) {
                 className={`svg-flow-line purple-line ${activeStep === 3 ? 'line-pulse' : ''}`}
                 markerEnd="url(#arrowPurple)"
               />
-              <text x="584" y="47" className="svg-edge-label gold-text">2. 21s Rate Guard</text>
+              <text x="584" y="47" className="svg-edge-label gold-text">2. 12.5s Rate Guard</text>
               <text x="584" y="96" className="svg-edge-label purple-text">3. JSON Tool Call</text>
 
               {/* 3. LLM / Orchestrator -> Docker Sandbox (HTTP Execute) */}
@@ -302,7 +302,7 @@ export default function About({ onNavigateWorkspace }) {
                 ❌ 4 &amp; 5. FAIL (Overflow / Segfault / Compile Error)
               </text>
               <text x="690" y="210" className="svg-edge-sub">
-                Loops stderr &amp; exit_code back for Iteration 2..5 Self-Heal
+                Loops redacted verdicts &amp; stderr back for Iter 2..10 self-heal
               </text>
 
               {/* 6. PASS PATH (Green): Decision -> React IDE Client (Verified Output) */}
@@ -317,7 +317,7 @@ export default function About({ onNavigateWorkspace }) {
                 ✔ 6. PASS (ACCEPTED) ──► Live SSE Stream to Browser (:5173)
               </text>
               <text x="540" y="287" className="svg-edge-sub">
-                Emits FINAL_ANSWER + Red/Green Diff Tabs + Saves to SQLite Run History
+                Emits FINAL_ANSWER + Diffs + Saves Schema v2 Trace to PostgreSQL
               </text>
 
               {/* ================= SERVICE NODES ================= */}
@@ -330,7 +330,7 @@ export default function About({ onNavigateWorkspace }) {
                 <text x="125" y="48" className="svg-node-tag">LAYER 4 • CLIENT (:5173)</text>
                 <text x="125" y="69" className="svg-node-title">🖥️ React 19 Telemetry IDE</text>
                 <text x="125" y="88" className="svg-node-sub">Spec Input • Trace • Diff View</text>
-                <text x="125" y="103" className="svg-node-sub">SQLite History Replay</text>
+                <text x="125" y="103" className="svg-node-sub">PostgreSQL History Replay</text>
               </g>
 
               {/* Node 2: Node.js Orchestrator */}
@@ -341,7 +341,7 @@ export default function About({ onNavigateWorkspace }) {
                 <rect x="320" y="25" width="220" height="88" rx="10" className="svg-box" />
                 <text x="430" y="48" className="svg-node-tag">LAYER 2 • SERVER (:3001)</text>
                 <text x="430" y="69" className="svg-node-title">🔄 Node.js Orchestrator</text>
-                <text x="430" y="88" className="svg-node-sub">ReAct Loop (MAX_ITER = 5)</text>
+                <text x="430" y="88" className="svg-node-sub">ReAct Loop (MAX_ITER ≤ 10)</text>
                 <text x="430" y="103" className="svg-node-sub">📁 ./repo Tools (read/write)</text>
               </g>
 
@@ -352,21 +352,21 @@ export default function About({ onNavigateWorkspace }) {
               >
                 <rect x="630" y="25" width="195" height="88" rx="10" className="svg-box" />
                 <text x="727" y="48" className="svg-node-tag">LAYER 1 • AI BRAIN</text>
-                <text x="727" y="69" className="svg-node-title">🧠 Gemini 2.5 / Qwen</text>
+                <text x="727" y="69" className="svg-node-title">🧠 Gemini / OpenAI / Ollama</text>
                 <text x="727" y="88" className="svg-node-sub">Deterministic (temp: 0.1)</text>
-                <text x="727" y="103" className="svg-node-sub">Strict JSON Schema Tools</text>
+                <text x="727" y="103" className="svg-node-sub">OpenAI-Compatible Tools</text>
               </g>
 
-              {/* Node 4: Docker C++20 Sandbox */}
+              {/* Node 4: Hardened C++20 Sandbox */}
               <g
                 className={`svg-node ${activeStep === 4 ? 'node-highlight-red' : ''}`}
                 onClick={() => { setIsSimulating(false); setActiveStep(4); }}
               >
                 <rect x="890" y="25" width="170" height="88" rx="10" className="svg-box" />
-                <text x="975" y="48" className="svg-node-tag">LAYER 3 • DOCKER (:8085)</text>
+                <text x="975" y="48" className="svg-node-tag">LAYER 3 • SANDBOX (:8080)</text>
                 <text x="975" y="69" className="svg-node-title">🛡️ C++20 Sandbox</text>
                 <text x="975" y="88" className="svg-node-sub">g++ -std=c++20 -O2</text>
-                <text x="975" y="103" className="svg-node-sub">256MB Cap • 2s Timeout</text>
+                <text x="975" y="103" className="svg-node-sub">env:&#123;&#125; • 64KiB • 2s Cap</text>
               </g>
 
               {/* Decision Node: Pass or Fail? */}
@@ -547,10 +547,10 @@ int main() {
               </div>
               <div className="mini-item">
                 <div className="mini-item-title">
-                  4. execute_cpp_code(&#123; reasoning, cpp_source_code, stdin_input, expected_output &#125;)
+                  4. execute_cpp_code(&#123; reasoning, cpp_source_code, custom_tests? &#125;)
                 </div>
                 <div className="mini-item-desc">
-                  Sends complete C++20 code and test inputs to the Docker container and returns pass/fail diagnostics.
+                  Compiles once in the hardened C++20 sandbox and evaluates all authoritative public + hidden test cases (hidden I/O is strictly redacted from LLM feedback and SSE events).
                 </div>
               </div>
             </div>
@@ -558,21 +558,21 @@ int main() {
             <div>
               <h4 className="sub-col-heading">🛡️ 4 Production Engineering Guardrails</h4>
               <div className="mini-item">
-                <div className="mini-item-title">⏳ 21-Second (5 RPM) Persistent Rate Limiter</div>
+                <div className="mini-item-title">⏳ 12.5-Second (~4.8 RPM) Rate Limiter</div>
                 <div className="mini-item-desc">
-                  Free-tier cloud LLMs reject bursts above 5 requests/minute (HTTP 429). Our promise-chain queue spaces LLM calls by <code>21,000ms</code> with <code>maxRetries: 0</code>.
+                  Spaces LLM calls by <code>12,500ms</code> (configurable via <code>LLM_REQUEST_GAP_MS</code>) with <code>maxRetries: 0</code> and automatic HTTP 429 cooldown to stay under free-tier quotas.
                 </div>
               </div>
               <div className="mini-item">
-                <div className="mini-item-title">🛑 Hard Loop Cutoff (MAX_ITERATIONS = 5)</div>
+                <div className="mini-item-title">🛑 Hard Loop Cutoff (MAX_ITERATIONS ≤ 10)</div>
                 <div className="mini-item-desc">
-                  Prevents runaway token usage if an algorithm remains unsolvable after 5 self-healing attempts.
+                  Defaults to <code>10</code> (configurable and hard-capped at 10) to prevent runaway token usage when a task cannot converge.
                 </div>
               </div>
               <div className="mini-item">
-                <div className="mini-item-title">✂️ 4,000-Character Context Window Shield</div>
+                <div className="mini-item-title">✂️ 64 KiB Stream Cap &amp; 4,000-Char LLM Shield</div>
                 <div className="mini-item-desc">
-                  If buggy C++ code enters an infinite print loop, <code>formatSandboxFeedback()</code> slices <code>stdout</code> and <code>stderr</code> to 4,000 chars so the LLM context never overflows.
+                  The sandbox caps <code>stdout</code>/<code>stderr</code> at 64 KiB per stream to prevent OOM, while <code>formatSandboxFeedback()</code> truncates public logs to 4,000 chars and strips hidden test data.
                 </div>
               </div>
               <div className="mini-item">
